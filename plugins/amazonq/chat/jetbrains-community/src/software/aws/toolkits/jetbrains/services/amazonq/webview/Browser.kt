@@ -21,6 +21,8 @@ import software.aws.toolkits.jetbrains.services.amazonq.webview.theme.ThemeBrows
 import software.aws.toolkits.jetbrains.settings.MeetQSettings
 import java.nio.file.Path
 import java.nio.file.Paths
+import java.security.SecureRandom
+import java.util.Base64
 
 internal data class ChatPromptAcknowledgements(
     val disclaimerAcknowledged: Boolean,
@@ -100,37 +102,51 @@ class Browser(parent: Disposable, private val mynahAsset: Path, val project: Pro
         jcefBrowser.loadURL(
             assetRequestHandler.createResource(
                 "webview/chat.html",
-                getWebviewHTML(
+                ChatWebviewPage.getWebviewHTML(
                     isCodeTransformAvailable,
                     isCodeScanAvailable,
                     highlightCommand,
                     activeProfile,
+                    postMessageToJavaJsCode = receiveMessageQuery.inject("JSON.stringify(message)"),
+                    mynahResource = assetRequestHandler.createResource(mynahAsset.fileName.toString(), mynahAsset.inputStream()),
                 )
             )
         )
     }
+}
 
+/**
+ * Generates the chat page. It takes the values that come from the JCEF browser as parameters, so it does not need a browser.
+ */
+internal object ChatWebviewPage {
     /**
      * Generate index.html for the web view
      * @return HTML source
      */
-    private fun getWebviewHTML(
+    fun getWebviewHTML(
         isCodeTransformAvailable: Boolean,
         isCodeScanAvailable: Boolean,
         highlightCommand: HighlightCommand?,
         activeProfile: QRegionProfile?,
+        postMessageToJavaJsCode: String,
+        mynahResource: String,
     ): String {
-        val postMessageToJavaJsCode = receiveMessageQuery.inject("JSON.stringify(message)")
         val connectorAdapterPath = "${LocalAssetJBCefRequestHandler.PROTOCOL}://${LocalAssetJBCefRequestHandler.AUTHORITY}/mynah/js/connectorAdapter.js"
-        val mynahResource = assetRequestHandler.createResource(mynahAsset.fileName.toString(), mynahAsset.inputStream())
         val acknowledgements = chatPromptAcknowledgements(MeetQSettings.getInstance())
+        val assetOrigin = "${LocalAssetJBCefRequestHandler.PROTOCOL}://${LocalAssetJBCefRequestHandler.AUTHORITY}"
+        // The page runs scripts served by the asset handler and the inline scripts below, which carry this value.
+        val scriptNonce = createScriptNonce()
 
         // https://github.com/highlightjs/highlight.js/issues/1387
         // language=HTML
         val jsScripts = """
             <script type="text/javascript" charset="UTF-8" src="$connectorAdapterPath" defer></script>
-            <script type="text/javascript" charset="UTF-8" src="$mynahResource" defer onload="init()"></script>
-            <script type="text/javascript">
+            <script type="text/javascript" charset="UTF-8" id="$CHAT_UI_SCRIPT_ID" src="$mynahResource" defer></script>
+            <script type="text/javascript" nonce="$scriptNonce">
+                // The nonce is only needed to start this script.
+                document.currentScript.removeAttribute("nonce");
+                // The policy stays in effect after its element is removed from the page.
+                document.querySelector('meta[http-equiv="Content-Security-Policy"]')?.remove();
                 
                 const init = () => {
                     const hybridChatConnector = connectorAdapter.initiateAdapter(
@@ -203,6 +219,8 @@ class Browser(parent: Disposable, private val mynahAsset: Path, val project: Pro
                         qChat.resetTopBarClicked(qChat.getSelectedTabId())
                     };
                 }
+                // The Chat UI script is deferred, so it loads after this listener is attached.
+                document.getElementById("$CHAT_UI_SCRIPT_ID").addEventListener("load", init);
             </script>        
         """.trimIndent()
 
@@ -385,15 +403,20 @@ class Browser(parent: Disposable, private val mynahAsset: Path, val project: Pro
                 </style>
             <html lang="en">
                 <head>
+                    <meta http-equiv="Content-Security-Policy" content="script-src $assetOrigin 'nonce-$scriptNonce'">
                     <title>AWS Q</title>
                     $jsScripts
                 </head>
                 <body>
                     <div style="text-align: center;">Amazon Q is loading...</div>
-                    <script type="text/javascript">
+                    <script type="text/javascript" nonce="$scriptNonce">
+                        // The nonce is only needed to start this script.
+                        document.currentScript.removeAttribute("nonce");
                         ${ThemeBrowserAdapter().buildJsCodeToUpdateTheme(EditorThemeAdapter.getThemeFromIde())}
                     </script>
-                    <script type="text/javascript">
+                    <script type="text/javascript" nonce="$scriptNonce">
+                        // The nonce is only needed to start this script.
+                        document.currentScript.removeAttribute("nonce");
                         // Custom dropdown for JetBrains
                         (function() {
                             let currentOpenDropdown = null;
@@ -584,8 +607,11 @@ class Browser(parent: Disposable, private val mynahAsset: Path, val project: Pro
         """.trimIndent()
     }
 
-    companion object {
-        private const val MAX_ONBOARDING_PAGE_COUNT = 3
-        private val OBJECT_MAPPER = jacksonObjectMapper()
-    }
+    private fun createScriptNonce(): String =
+        Base64.getEncoder().encodeToString(ByteArray(SCRIPT_NONCE_BYTES).also { SecureRandom().nextBytes(it) })
+
+    private const val MAX_ONBOARDING_PAGE_COUNT = 3
+    private const val CHAT_UI_SCRIPT_ID = "amazonq-chat-ui-script"
+    private const val SCRIPT_NONCE_BYTES = 32
+    private val OBJECT_MAPPER = jacksonObjectMapper()
 }
