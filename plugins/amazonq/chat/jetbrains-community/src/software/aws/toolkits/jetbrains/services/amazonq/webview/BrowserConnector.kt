@@ -128,6 +128,37 @@ import java.util.function.Function
 internal const val PROGRAMMER_MODE_CARD_ID = "programmerModeCardId"
 internal const val CLIENT_DEPRECATION_NOTICE_ID = "client-deprecation-notice"
 
+/** Command of the message the chat page sends when one of its script files does not load, or when its policy does not allow something. */
+internal const val CHAT_PAGE_LOAD_REPORT_COMMAND = "chatPageLoadReport"
+internal const val CHAT_PAGE_REPORTED_VALUE_MAX_LENGTH = 200
+private val NOT_PRINTABLE = Regex("[^\\x20-\\x7e]")
+
+/**
+ * Describes a load report from the chat page for the log, or returns null for any other message.
+ * The reported values come from the page, so they are shortened and limited to printable characters.
+ */
+internal fun describeChatPageLoadReport(message: JsonNode, scriptFiles: ChatPageScriptFiles?): String? {
+    if (message.get("command")?.textValue() != CHAT_PAGE_LOAD_REPORT_COMMAND) return null
+    val params = message.get("params")
+    fun printable(name: String) = params?.get(name)?.textValue().orEmpty()
+        .substringBefore('?')
+        .substringBefore('#')
+        .replace(NOT_PRINTABLE, "?")
+        .take(CHAT_PAGE_REPORTED_VALUE_MAX_LENGTH)
+
+    val reason = when (params?.get("source")?.textValue()) {
+        "chatUiScript" -> "the Chat UI script did not load"
+        "connectorAdapter" -> "the connector adapter script did not load"
+        "chatUiNotDefined" -> "the Chat UI script loaded without defining the Chat UI"
+        "policy" -> return "Amazon Q chat page policy did not allow \"${printable("blockedUri")}\" (${printable("directive")})"
+        else -> return null
+    }
+    val scripts = scriptFiles?.let {
+        " (Chat UI script: ${it.chatUiUrl}, connector adapter script: ${it.connectorAdapterUrl}, script sources: ${it.sources.joinToString(" ")})"
+    }.orEmpty()
+    return "Amazon Q chat page did not start chat: $reason$scripts"
+}
+
 internal fun acknowledgeChatPromptOption(
     messageId: String?,
     settings: MeetQSettings,
@@ -154,6 +185,11 @@ class BrowserConnector(
         addMessageHook(browser)
             .onEach { json ->
                 val node = serializer.toNode(json)
+                if (node.command == CHAT_PAGE_LOAD_REPORT_COMMAND) {
+                    // A load report is written to the log and goes no further.
+                    describeChatPageLoadReport(node, browser.chatPageScriptFiles)?.let { LOG.warn { it } }
+                    return@onEach
+                }
                 when (node.command) {
                     // this is sent when the named agents UI is ready
                     "ui-is-ready" -> {

@@ -10,12 +10,18 @@ import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.testFramework.fixtures.CodeInsightTestFixture
 import com.intellij.testFramework.replaceService
+import com.intellij.ui.jcef.JBCefJSQuery
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.runTest
 import org.assertj.core.api.Assertions.assertThat
 import org.junit.Before
 import org.junit.Test
 import org.mockito.Mockito.mockStatic
 import org.mockito.kotlin.any
 import org.mockito.kotlin.argumentCaptor
+import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
@@ -25,6 +31,11 @@ import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import software.amazon.q.jetbrains.utils.satisfiesKt
 import software.aws.toolkits.jetbrains.services.amazonq.AmazonQTestBase
+import software.aws.toolkits.jetbrains.services.amazonq.apps.AmazonQApp
+import software.aws.toolkits.jetbrains.services.amazonq.apps.AppConnection
+import software.aws.toolkits.jetbrains.services.amazonq.commands.MessageTypeRegistry
+import software.aws.toolkits.jetbrains.services.amazonq.messages.AmazonQMessage
+import software.aws.toolkits.jetbrains.services.amazonq.messages.MessageConnector
 import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.CodeWhispererCodeScanIssue
 import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.CodeWhispererCodeScanManager
 import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.Description
@@ -32,6 +43,7 @@ import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.Recommend
 import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.SuggestedFix
 import software.aws.toolkits.jetbrains.services.codewhisperer.util.CodeWhispererConstants
 import software.aws.toolkits.jetbrains.settings.MeetQSettings
+import java.util.function.Function
 
 class BrowserConnectorTest : AmazonQTestBase() {
     private lateinit var browserConnector: BrowserConnector
@@ -271,6 +283,41 @@ class BrowserConnectorTest : AmazonQTestBase() {
     }
 
     @Test
+    fun `chat page load report goes no further than the log`() = runTest {
+        val pageMessageHandler = CompletableDeferred<Function<String, JBCefJSQuery.Response>>()
+        val pageMessages = mock<JBCefJSQuery>()
+        doAnswer {
+            pageMessageHandler.complete(it.getArgument(0))
+            null
+        }.whenever(pageMessages).addHandler(any())
+        val browser = mock<Browser> {
+            on { receiveMessageQuery } doReturn pageMessages
+        }
+        val app = mock<AmazonQApp> {
+            on { tabTypes } doReturn listOf(TEST_TAB_TYPE)
+        }
+        val messagesToApp = MessageConnector()
+        val connection = AppConnection(
+            app = app,
+            messagesFromAppToUi = MessageConnector(),
+            messagesFromUiToApp = messagesToApp,
+            messageTypeRegistry = MessageTypeRegistry().apply { register(LAST_TEST_MESSAGE, LastTestMessage::class) },
+        )
+        backgroundScope.launch { BrowserConnector(project = project).connect(browser, listOf(connection)) }
+        val sendFromPage = pageMessageHandler.await()
+
+        // Without the tab type these would go to the chat handlers, which do nothing for a command they do not know.
+        listOf("chatUiScript", "connectorAdapter", "chatUiNotDefined", "policy", "other").forEach { source ->
+            sendFromPage.apply("""{"command":"$CHAT_PAGE_LOAD_REPORT_COMMAND","tabType":"$TEST_TAB_TYPE","params":{"source":"$source"}}""")
+        }
+        sendFromPage.apply("""{"command":"$CHAT_PAGE_LOAD_REPORT_COMMAND","tabType":"$TEST_TAB_TYPE"}""")
+        sendFromPage.apply("""{"command":"$LAST_TEST_MESSAGE","tabType":"$TEST_TAB_TYPE"}""")
+        messagesToApp.flow.first { it is LastTestMessage }
+
+        assertThat(messagesToApp.flow.replayCache).containsExactly(LastTestMessage(LAST_TEST_MESSAGE, TEST_TAB_TYPE))
+    }
+
+    @Test
     fun `acknowledging deprecation notice persists only the deprecation setting`() {
         val settings = MeetQSettings()
 
@@ -288,5 +335,12 @@ class BrowserConnectorTest : AmazonQTestBase() {
 
         assertThat(settings.pairProgrammingAcknowledged).isTrue()
         assertThat(settings.deprecationNoticeAcknowledged).isFalse()
+    }
+
+    private data class LastTestMessage(val command: String, val tabType: String) : AmazonQMessage
+
+    private companion object {
+        const val TEST_TAB_TYPE = "testTab"
+        const val LAST_TEST_MESSAGE = "lastTestMessage"
     }
 }
