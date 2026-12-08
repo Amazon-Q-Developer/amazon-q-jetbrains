@@ -5,7 +5,6 @@ package software.aws.toolkits.jetbrains.services.codewhisperer.service
 
 import com.intellij.codeInsight.hint.HintManager
 import com.intellij.openapi.Disposable
-import com.intellij.openapi.application.ApplicationInfo
 import com.intellij.openapi.application.ReadAction
 import com.intellij.openapi.application.runInEdt
 import com.intellij.openapi.application.runReadAction
@@ -573,20 +572,14 @@ class CodeWhispererService(private val cs: CoroutineScope) : Disposable {
         latency: Double?,
         exceptionType: String?,
     ) {
-        val recommendationLogs = completion?.items?.map { it.insertText.trimEnd() }
-            ?.reduceIndexedOrNull { index, acc, recommendation -> "$acc\n[${index + 1}]\n$recommendation" }
-        LOG.info {
-            "SessionId: ${responseContext.sessionId}, " +
-                "Jetbrains IDE: ${ApplicationInfo.getInstance().fullApplicationName}, " +
-                "IDE version: ${ApplicationInfo.getInstance().apiVersion}, " +
-                "Filename: ${requestContext.fileContextInfo.filename}, " +
-                "Left context of current line: ${requestContext.fileContextInfo.caretContext.leftContextOnCurrentLine}, " +
-                "Cursor line: ${requestContext.caretPosition.line}, " +
-                "Caret offset: ${requestContext.caretPosition.offset}, " +
-                (latency?.let { "Latency: $latency, " } ?: "") +
-                (exceptionType?.let { "Exception Type: $it, " } ?: "") +
-                "Recommendations: \n${recommendationLogs ?: "None"}"
-        }
+        LOG.logInlineCompletionInvocation(
+            responseContext.sessionId,
+            requestContext.fileContextInfo,
+            requestContext.caretPosition,
+            completion,
+            latency,
+            exceptionType,
+        )
     }
 
     fun canDoInvocation(editor: Editor, type: CodewhispererTriggerType): Boolean {
