@@ -56,11 +56,11 @@ class ArtifactHelper(private val lspArtifactsPath: Path = DEFAULT_ARTIFACT_PATH,
         }
     }
 
-    fun deleteOlderLspArtifacts(manifestVersionRanges: ArtifactManager.SupportedManifestVersionRange) {
+    fun deleteOlderLspArtifacts(manifestVersionRanges: ArtifactManager.SupportedManifestVersionRange, keep: Path? = null) {
         val validVersions = getAllLocalLspArtifactsWithinManifestRange(manifestVersionRanges)
 
-        // Keep the latest 2 versions, delete others
-        validVersions.drop(2).forEach { (folder, _) ->
+        // Keep the latest 2 versions and the folder equal to keep, delete others
+        validVersions.drop(2).filter { (folder, _) -> folder != keep }.forEach { (folder, _) ->
             try {
                 folder.toFile().deleteRecursively()
                 logger.info { "Deleted older LSP artifact: ${folder.fileName}" }
