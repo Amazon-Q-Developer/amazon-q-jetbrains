@@ -4,11 +4,16 @@
 package software.amazon.q.jetbrains.core.credentials
 
 import com.intellij.openapi.Disposable
+import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.components.service
 import com.intellij.openapi.extensions.ExtensionPointName
 import com.intellij.openapi.progress.ProcessCanceledException
 import com.intellij.openapi.project.Project
 import migration.software.amazon.q.jetbrains.telemetry.TelemetryService
+import org.jetbrains.annotations.VisibleForTesting
+import software.amazon.awssdk.auth.credentials.AnonymousCredentialsProvider
+import software.amazon.awssdk.regions.Region
+import software.amazon.awssdk.services.sso.SsoClient
 import software.amazon.awssdk.services.ssooidc.model.SsoOidcException
 import software.amazon.awssdk.services.toolkittelemetry.model.MetricUnit
 import software.amazon.q.core.ClientConnectionSettings
@@ -19,6 +24,7 @@ import software.amazon.q.core.credentials.ToolkitBearerTokenProvider
 import software.amazon.q.core.utils.getLogger
 import software.amazon.q.core.utils.info
 import software.amazon.q.core.utils.warn
+import software.amazon.q.jetbrains.core.AwsClientManager
 import software.amazon.q.jetbrains.core.credentials.pinning.FeatureWithPinnedConnection
 import software.amazon.q.jetbrains.core.credentials.profiles.ProfileCredentialsIdentifierSso
 import software.amazon.q.jetbrains.core.credentials.profiles.SsoSessionConstants.SSO_SESSION_SECTION_NAME
@@ -34,6 +40,7 @@ import software.aws.toolkits.telemetry.CredentialType
 import software.aws.toolkits.telemetry.Result
 import java.time.Duration
 import java.time.Instant
+import java.util.concurrent.Executor
 
 sealed interface ToolkitConnection {
     val id: String
@@ -207,13 +214,51 @@ fun loginSso(
 
 @Suppress("UnusedParameter")
 fun logoutFromSsoConnection(project: Project?, connection: AwsBearerTokenConnection, callback: () -> Unit = {}) {
+    logoutFromSsoConnection(connection, callback, ::logoutFromSsoPortal, Executor { ApplicationManager.getApplication().executeOnPooledThread(it) })
+}
+
+/**
+ * Submits [portalLogout] to [executor] when the connection's token provider supports logout and holds a token,
+ * then deletes the connection and invokes [callback] regardless of the result of that call.
+ */
+@VisibleForTesting
+fun logoutFromSsoConnection(
+    connection: AwsBearerTokenConnection,
+    callback: () -> Unit,
+    portalLogout: (accessToken: String, region: String) -> Unit,
+    executor: Executor,
+) {
     try {
+        submitPortalLogout(connection, portalLogout, executor)
         ToolkitAuthManager.getInstance().deleteConnection(connection.id)
         if (connection is ProfileSsoManagedBearerSsoConnection) {
             deleteSsoConnection(connection)
         }
     } finally {
         callback()
+    }
+}
+
+private fun submitPortalLogout(connection: AwsBearerTokenConnection, portalLogout: (String, String) -> Unit, executor: Executor) {
+    try {
+        val provider = connection.getConnectionSettings().tokenProvider.delegate as? BearerTokenProvider
+        val accessToken = provider?.takeIf { it.supportsLogout() }?.currentToken()?.accessToken ?: return
+        val region = connection.region
+        executor.execute {
+            try {
+                portalLogout(accessToken, region)
+            } catch (e: Exception) {
+                getLogger<ToolkitAuthManager>().warn(e) { "SSO portal logout failed" }
+            }
+        }
+    } catch (e: Exception) {
+        getLogger<ToolkitAuthManager>().warn { "Skipped SSO portal logout: ${e::class.java.name}" }
+    }
+}
+
+private fun logoutFromSsoPortal(accessToken: String, region: String) {
+    AwsClientManager.getInstance().createUnmanagedClient<SsoClient>(AnonymousCredentialsProvider.create(), Region.of(region)).use { client ->
+        client.logout { it.accessToken(accessToken) }
     }
 }
 
