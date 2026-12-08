@@ -49,7 +49,45 @@ class GitSecretsTest {
             .withPluginClasspath()
             .build()
 
+        assertThat(result.task(":verifyGitSecrets")?.outcome).isEqualTo(TaskOutcome.SUCCESS)
         assertThat(result.task(":gitSecrets")?.outcome).isEqualTo(TaskOutcome.SUCCESS)
+    }
+
+    @Test
+    fun `fails without running git-secrets when the checksum differs`(@TempDir tempDir: File) {
+        tempDir.mkdirs()
+        val repo = FileRepositoryBuilder()
+            .setWorkTree(tempDir)
+            .build()
+        repo.create()
+
+        tempDir
+            .resolve("build.gradle.kts")
+            .writeText(
+                """
+                plugins {
+                    id("toolkit-git-secrets")
+                }
+
+                tasks.named<de.undercouch.gradle.tasks.download.Verify>("verifyGitSecrets") {
+                    checksum("0000000000000000000000000000000000000000000000000000000000000000")
+                }
+                """.trimIndent()
+            )
+
+        Git.wrap(repo).add().addFilepattern(".").call()
+
+        val failure = assertThrows<UnexpectedBuildFailure> {
+            GradleRunner.create()
+                .withProjectDir(tempDir)
+                .withArguments("gitSecrets")
+                .withPluginClasspath()
+                .build()
+        }
+        assertThat(failure.message).contains("Invalid checksum for file 'git-secrets'")
+        assertThat(failure.buildResult.task(":verifyGitSecrets")?.outcome).isEqualTo(TaskOutcome.FAILED)
+        assertThat(failure.buildResult.task(":registerAwsPatterns")).isNull()
+        assertThat(failure.buildResult.task(":gitSecrets")).isNull()
     }
 
     @Test
