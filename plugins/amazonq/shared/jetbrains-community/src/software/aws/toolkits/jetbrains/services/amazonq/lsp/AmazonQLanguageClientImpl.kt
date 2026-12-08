@@ -76,6 +76,7 @@ import software.aws.toolkits.jetbrains.services.amazonq.lsp.model.aws.window.Sho
 import software.aws.toolkits.jetbrains.services.amazonq.lsp.util.LspEditorUtil
 import software.aws.toolkits.jetbrains.services.amazonq.lsp.util.TelemetryParsingUtil
 import software.aws.toolkits.jetbrains.services.amazonq.lsp.util.applyExtensionFilter
+import software.aws.toolkits.jetbrains.services.amazonq.lsp.util.isWebUrl
 import software.aws.toolkits.jetbrains.services.amazonq.profile.QRegionProfileManager
 import software.aws.toolkits.jetbrains.services.codewhisperer.customization.CodeWhispererModelConfigurator
 import software.aws.toolkits.jetbrains.settings.CodeWhispererSettings
@@ -190,6 +191,9 @@ class AmazonQLanguageClientImpl(private val project: Project) : AmazonQLanguageC
             }
 
             if (params.external == true) {
+                if (!isWebUrl(params.uri)) {
+                    return CompletableFuture.completedFuture(ShowDocumentResult(false))
+                }
                 BrowserUtil.open(params.uri)
                 return CompletableFuture.completedFuture(ShowDocumentResult(true))
             }
