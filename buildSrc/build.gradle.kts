@@ -34,6 +34,7 @@ dependencies {
     testImplementation(libs.junit4)
     testImplementation(libs.bundles.mockito)
     testImplementation(gradleTestKit())
+    testRuntimeOnly(libs.junit.platform.launcher)
 }
 
 tasks.test {
