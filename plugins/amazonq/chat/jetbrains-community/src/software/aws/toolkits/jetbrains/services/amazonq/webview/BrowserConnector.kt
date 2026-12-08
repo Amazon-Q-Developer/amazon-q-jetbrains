@@ -36,6 +36,7 @@ import org.eclipse.lsp4j.TextDocumentIdentifier
 import org.eclipse.lsp4j.jsonrpc.ResponseErrorException
 import org.eclipse.lsp4j.jsonrpc.messages.ResponseErrorCode
 import org.intellij.lang.annotations.Language
+import software.amazon.q.core.utils.debug
 import software.amazon.q.core.utils.error
 import software.amazon.q.core.utils.getLogger
 import software.amazon.q.core.utils.info
@@ -105,6 +106,7 @@ import software.aws.toolkits.jetbrains.services.amazonq.lsp.model.aws.chat.StopR
 import software.aws.toolkits.jetbrains.services.amazonq.lsp.model.aws.chat.TELEMETRY_EVENT
 import software.aws.toolkits.jetbrains.services.amazonq.lsp.util.LspEditorUtil
 import software.aws.toolkits.jetbrains.services.amazonq.lsp.util.LspEditorUtil.toUriString
+import software.aws.toolkits.jetbrains.services.amazonq.lsp.util.isWebUrl
 import software.aws.toolkits.jetbrains.services.amazonq.util.command
 import software.aws.toolkits.jetbrains.services.amazonq.util.tabType
 import software.aws.toolkits.jetbrains.services.amazonq.webview.theme.AmazonQTheme
@@ -120,6 +122,7 @@ import software.aws.toolkits.jetbrains.services.codewhisperer.util.Customization
 import software.aws.toolkits.jetbrains.settings.MeetQSettings
 import software.aws.toolkits.telemetry.MetricResult
 import software.aws.toolkits.telemetry.Telemetry
+import java.net.URI
 import java.nio.file.Path
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionException
@@ -404,7 +407,15 @@ class BrowserConnector(
             }
 
             CHAT_LINK_CLICK -> {
-                node.get("params")?.get("link")?.asText()?.let { BrowserUtil.browse(it) }
+                val link = node.get("params")?.get("link")?.asText()
+                if (link != null && isWebUrl(link)) {
+                    BrowserUtil.browse(link)
+                } else {
+                    LOG.debug {
+                        val scheme = link?.let { runCatching { URI(it).scheme }.getOrNull() }
+                        "Not opening chat link with scheme: $scheme"
+                    }
+                }
             }
 
             CHAT_INFO_LINK_CLICK -> {
