@@ -172,7 +172,10 @@ class BrowserConnector(
 
                     // some weird issue preventing deserialization from working
                     "open-user-guide" -> {
-                        BrowserUtil.browse(node.get("userGuideLink").asText())
+                        val userGuideLink = node.get("userGuideLink")?.asText()
+                        if (userGuideLink != null && isWebUrl(userGuideLink)) {
+                            BrowserUtil.browse(userGuideLink)
+                        }
                     }
                     "send-telemetry" -> {
                         val source = node.get("source")

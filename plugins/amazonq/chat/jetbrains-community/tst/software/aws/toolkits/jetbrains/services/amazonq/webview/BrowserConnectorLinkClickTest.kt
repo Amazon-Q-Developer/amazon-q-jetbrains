@@ -46,21 +46,32 @@ class BrowserConnectorLinkClickTest : AmazonQTestBase() {
 
     @Test
     fun `link click opens an https link in the browser`() {
-        assertThat(clickLinks("https://example.com/docs?page=1#intro")).containsExactly("https://example.com/docs?page=1#intro")
+        val link = "https://example.com/docs?page=1#intro"
+        assertThat(openedLinksAfter(linkClickMessage(link))).containsExactly(link)
     }
 
     @Test
     fun `link click does not open a file link`() {
-        assertThat(clickLinks("file:///etc/hosts")).isEmpty()
+        assertThat(openedLinksAfter(linkClickMessage("file:///etc/hosts"))).isEmpty()
     }
 
     @Test
     fun `link click does not open a custom scheme link`() {
-        assertThat(clickLinks("myapp://open?item=1")).isEmpty()
+        assertThat(openedLinksAfter(linkClickMessage("myapp://open?item=1"))).isEmpty()
     }
 
-    // Sends each link click and then a last https click; messages are handled in order, so the last one opening means all were handled.
-    private fun clickLinks(vararg links: String): List<String> = runBlocking {
+    @Test
+    fun `user guide message opens an https link in the browser`() {
+        assertThat(openedLinksAfter(userGuideMessage("https://example.com/guide"))).containsExactly("https://example.com/guide")
+    }
+
+    @Test
+    fun `user guide message does not open a file or custom scheme link`() {
+        assertThat(openedLinksAfter(userGuideMessage("file:///etc/hosts"), userGuideMessage("myapp://open"))).isEmpty()
+    }
+
+    // Sends each message and then a last https link click; messages are handled in order, so the last one opening means all were handled.
+    private fun openedLinksAfter(vararg messages: String): List<String> = runBlocking {
         val handler = slot<Function<String, JBCefJSQuery.Response>>()
         val query = mockk<JBCefJSQuery>(relaxed = true) {
             every { addHandler(capture(handler)) } just Runs
@@ -73,7 +84,7 @@ class BrowserConnectorLinkClickTest : AmazonQTestBase() {
         try {
             withTimeout(TIMEOUT_MS) {
                 while (!handler.isCaptured) yield()
-                (links.toList() + LAST_LINK).forEach { handler.captured.apply(linkClickMessage(it)) }
+                (messages.toList() + linkClickMessage(LAST_LINK)).forEach { handler.captured.apply(it) }
                 while (LAST_LINK !in openedLinks) yield()
             }
         } finally {
@@ -85,6 +96,10 @@ class BrowserConnectorLinkClickTest : AmazonQTestBase() {
 
     private fun linkClickMessage(link: String) = jacksonObjectMapper().writeValueAsString(
         mapOf("command" to CHAT_LINK_CLICK, "params" to mapOf("link" to link))
+    )
+
+    private fun userGuideMessage(link: String) = jacksonObjectMapper().writeValueAsString(
+        mapOf("command" to "open-user-guide", "userGuideLink" to link)
     )
 
     companion object {
