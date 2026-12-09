@@ -214,7 +214,7 @@ fun loginSso(
 
 @Suppress("UnusedParameter")
 fun logoutFromSsoConnection(project: Project?, connection: AwsBearerTokenConnection, callback: () -> Unit = {}) {
-    logoutFromSsoConnection(connection, callback, ::logoutFromSsoPortal, Executor { ApplicationManager.getApplication().executeOnPooledThread(it) })
+    logoutFromSsoConnection(connection, callback, ::logoutFromSsoPortal) { ApplicationManager.getApplication().executeOnPooledThread(it) }
 }
 
 /**
