@@ -37,6 +37,8 @@ class AmazonQCodeReviewGitUtilsTest {
         git("config", "user.name", "Test User")
         git("config", "user.email", "test@example.com")
         git("config", "commit.gpgsign", "false")
+        // Git for Windows defaults to autocrlf=true, whose stderr warning makes runGitDiffHead return "".
+        git("config", "core.autocrlf", "false")
     }
 
     @Test
