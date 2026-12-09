@@ -8,7 +8,6 @@ import com.fasterxml.jackson.databind.node.ObjectNode
 import com.fasterxml.jackson.module.kotlin.readValue
 import com.fasterxml.jackson.module.kotlin.treeToValue
 import com.google.gson.Gson
-import com.intellij.ide.BrowserUtil
 import com.intellij.ide.util.RunOnceUtil
 import com.intellij.openapi.application.runInEdt
 import com.intellij.openapi.application.runReadAction
@@ -36,7 +35,6 @@ import org.eclipse.lsp4j.TextDocumentIdentifier
 import org.eclipse.lsp4j.jsonrpc.ResponseErrorException
 import org.eclipse.lsp4j.jsonrpc.messages.ResponseErrorCode
 import org.intellij.lang.annotations.Language
-import software.amazon.q.core.utils.debug
 import software.amazon.q.core.utils.error
 import software.amazon.q.core.utils.getLogger
 import software.amazon.q.core.utils.info
@@ -106,7 +104,7 @@ import software.aws.toolkits.jetbrains.services.amazonq.lsp.model.aws.chat.StopR
 import software.aws.toolkits.jetbrains.services.amazonq.lsp.model.aws.chat.TELEMETRY_EVENT
 import software.aws.toolkits.jetbrains.services.amazonq.lsp.util.LspEditorUtil
 import software.aws.toolkits.jetbrains.services.amazonq.lsp.util.LspEditorUtil.toUriString
-import software.aws.toolkits.jetbrains.services.amazonq.lsp.util.isWebUrl
+import software.aws.toolkits.jetbrains.services.amazonq.lsp.util.browseIfWebUrl
 import software.aws.toolkits.jetbrains.services.amazonq.util.command
 import software.aws.toolkits.jetbrains.services.amazonq.util.tabType
 import software.aws.toolkits.jetbrains.services.amazonq.webview.theme.AmazonQTheme
@@ -122,7 +120,6 @@ import software.aws.toolkits.jetbrains.services.codewhisperer.util.Customization
 import software.aws.toolkits.jetbrains.settings.MeetQSettings
 import software.aws.toolkits.telemetry.MetricResult
 import software.aws.toolkits.telemetry.Telemetry
-import java.net.URI
 import java.nio.file.Path
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionException
@@ -172,10 +169,7 @@ class BrowserConnector(
 
                     // some weird issue preventing deserialization from working
                     "open-user-guide" -> {
-                        val userGuideLink = node.get("userGuideLink")?.asText()
-                        if (userGuideLink != null && isWebUrl(userGuideLink)) {
-                            BrowserUtil.browse(userGuideLink)
-                        }
+                        browseIfWebUrl(node.get("userGuideLink")?.asText())
                     }
                     "send-telemetry" -> {
                         val source = node.get("source")
@@ -410,15 +404,7 @@ class BrowserConnector(
             }
 
             CHAT_LINK_CLICK -> {
-                val link = node.get("params")?.get("link")?.asText()
-                if (link != null && isWebUrl(link)) {
-                    BrowserUtil.browse(link)
-                } else {
-                    LOG.debug {
-                        val scheme = link?.let { runCatching { URI(it).scheme }.getOrNull() }
-                        "Not opening chat link with scheme: $scheme"
-                    }
-                }
+                browseIfWebUrl(node.get("params")?.get("link")?.asText())
             }
 
             CHAT_INFO_LINK_CLICK -> {

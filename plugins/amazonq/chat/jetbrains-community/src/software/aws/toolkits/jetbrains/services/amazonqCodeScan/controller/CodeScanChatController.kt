@@ -3,11 +3,11 @@
 
 package software.aws.toolkits.jetbrains.services.amazonqCodeScan.controller
 
-import com.intellij.ide.BrowserUtil
 import software.amazon.q.core.utils.debug
 import software.amazon.q.core.utils.getLogger
 import software.aws.toolkits.jetbrains.services.amazonq.apps.AmazonQAppInitContext
 import software.aws.toolkits.jetbrains.services.amazonq.auth.AuthController
+import software.aws.toolkits.jetbrains.services.amazonq.lsp.util.browseIfWebUrl
 import software.aws.toolkits.jetbrains.services.amazonqCodeScan.FEATURE_NAME
 import software.aws.toolkits.jetbrains.services.amazonqCodeScan.InboundAppMessagesHandler
 import software.aws.toolkits.jetbrains.services.amazonqCodeScan.buildHelpChatAnswerContent
@@ -109,7 +109,7 @@ class CodeScanChatController(
     }
 
     override suspend fun processResponseBodyLinkClicked(message: IncomingCodeScanMessage.ResponseBodyLinkClicked) {
-        BrowserUtil.browse(message.link)
+        browseIfWebUrl(message.link)
     }
 
     override suspend fun processCodeScanCommand(message: CodeScanActionMessage) {
