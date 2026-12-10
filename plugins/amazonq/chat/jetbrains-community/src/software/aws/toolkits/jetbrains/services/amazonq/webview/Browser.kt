@@ -21,6 +21,8 @@ import software.aws.toolkits.jetbrains.services.amazonq.webview.theme.ThemeBrows
 import software.aws.toolkits.jetbrains.settings.MeetQSettings
 import java.nio.file.Path
 import java.nio.file.Paths
+import java.security.SecureRandom
+import java.util.Base64
 
 internal data class ChatPromptAcknowledgements(
     val disclaimerAcknowledged: Boolean,
@@ -44,6 +46,10 @@ class Browser(parent: Disposable, private val mynahAsset: Path, val project: Pro
     val receiveMessageQuery = JBCefJSQuery.create(jcefBrowser)
 
     private val assetRequestHandler = LocalAssetJBCefRequestHandler(jcefBrowser)
+
+    /** The script files of the chat page that was loaded last, for the log. */
+    internal var chatPageScriptFiles: ChatPageScriptFiles? = null
+        private set
 
     init {
         assetRequestHandler.addWildcardHandler("mynah") { path ->
@@ -97,42 +103,99 @@ class Browser(parent: Disposable, private val mynahAsset: Path, val project: Pro
             true // Allow drag operations
         }, jcefBrowser.cefBrowser)
         // load the web app
+        val scriptFiles = ChatWebviewPage.scriptFiles(
+            chatUiUrl = assetRequestHandler.createResource(mynahAsset.fileName.toString(), mynahAsset.inputStream())
+        )
+        chatPageScriptFiles = scriptFiles
         jcefBrowser.loadURL(
             assetRequestHandler.createResource(
                 "webview/chat.html",
-                getWebviewHTML(
+                ChatWebviewPage.getWebviewHTML(
                     isCodeTransformAvailable,
                     isCodeScanAvailable,
                     highlightCommand,
                     activeProfile,
+                    postMessageToJavaJsCode = receiveMessageQuery.inject("JSON.stringify(message)"),
+                    scriptFiles = scriptFiles,
                 )
             )
         )
     }
+}
+
+/**
+ * The script files of the chat page. The page policy allows script files from [sources], the origins of these locations.
+ */
+internal data class ChatPageScriptFiles(val connectorAdapterUrl: String, val chatUiUrl: String) {
+    val sources: List<String> = listOf(connectorAdapterUrl, chatUiUrl).mapNotNull { SCRIPT_FILE_ORIGIN.find(it)?.value }.distinct()
+
+    private companion object {
+        val SCRIPT_FILE_ORIGIN = Regex("""^[A-Za-z][A-Za-z0-9+.-]*://[A-Za-z0-9.\-_:\[\]]+(?=[/?#]|$)""")
+    }
+}
+
+/**
+ * Generates the chat page. It takes the values that come from the JCEF browser as parameters, so it does not need a browser.
+ */
+internal object ChatWebviewPage {
+    fun scriptFiles(chatUiUrl: String) = ChatPageScriptFiles(
+        connectorAdapterUrl = "${LocalAssetJBCefRequestHandler.PROTOCOL}://${LocalAssetJBCefRequestHandler.AUTHORITY}/mynah/js/connectorAdapter.js",
+        chatUiUrl = chatUiUrl,
+    )
 
     /**
      * Generate index.html for the web view
      * @return HTML source
      */
-    private fun getWebviewHTML(
+    fun getWebviewHTML(
         isCodeTransformAvailable: Boolean,
         isCodeScanAvailable: Boolean,
         highlightCommand: HighlightCommand?,
         activeProfile: QRegionProfile?,
+        postMessageToJavaJsCode: String,
+        scriptFiles: ChatPageScriptFiles,
     ): String {
-        val postMessageToJavaJsCode = receiveMessageQuery.inject("JSON.stringify(message)")
-        val connectorAdapterPath = "${LocalAssetJBCefRequestHandler.PROTOCOL}://${LocalAssetJBCefRequestHandler.AUTHORITY}/mynah/js/connectorAdapter.js"
-        val mynahResource = assetRequestHandler.createResource(mynahAsset.fileName.toString(), mynahAsset.inputStream())
         val acknowledgements = chatPromptAcknowledgements(MeetQSettings.getInstance())
+        // The page runs script files from the origins of its two script files, and the inline scripts below, which carry this value.
+        val scriptNonce = createScriptNonce()
+        val contentPolicy = "script-src ${scriptFiles.sources.joinToString(" ")} 'nonce-$scriptNonce'; object-src 'none'; base-uri 'none'"
 
         // https://github.com/highlightjs/highlight.js/issues/1387
         // language=HTML
         val jsScripts = """
-            <script type="text/javascript" charset="UTF-8" src="$connectorAdapterPath" defer></script>
-            <script type="text/javascript" charset="UTF-8" src="$mynahResource" defer onload="init()"></script>
-            <script type="text/javascript">
-                
+            <script type="text/javascript" charset="UTF-8" id="$CONNECTOR_ADAPTER_SCRIPT_ID" src="${scriptFiles.connectorAdapterUrl}" defer></script>
+            <script type="text/javascript" charset="UTF-8" id="$CHAT_UI_SCRIPT_ID" src="${scriptFiles.chatUiUrl}" defer></script>
+            <script type="text/javascript" nonce="$scriptNonce">
+                // The nonce is only needed to start this script.
+                document.currentScript.removeAttribute("nonce");
+                // The policy stays in effect after its element is removed from the page.
+                document.querySelector('meta[http-equiv="Content-Security-Policy"]')?.remove();
+
+                // Tells the IDE, for its log, about a script file that does not load and about what the page policy does not allow.
+                const reportToIde = params => {
+                    try {
+                        const message = { command: "$CHAT_PAGE_LOAD_REPORT_COMMAND", params };
+                        $postMessageToJavaJsCode
+                    } catch (e) {
+                        // A report that cannot be sent does not stop chat from starting.
+                    }
+                };
+                // Reported values leave the page shortened, and without a query string or fragment.
+                const shorten = value => String(value).split(/[?#]/)[0].slice(0, $CHAT_PAGE_REPORTED_VALUE_MAX_LENGTH);
+                let policyReportCount = 0;
+                document.addEventListener("securitypolicyviolation", event => {
+                    if (policyReportCount++ < $MAX_POLICY_REPORTS) {
+                        reportToIde({ source: "policy", directive: shorten(event.violatedDirective), blockedUri: shorten(event.blockedURI) });
+                    }
+                });
+                const chatUiScript = document.getElementById("$CHAT_UI_SCRIPT_ID");
+                chatUiScript.addEventListener("error", () => reportToIde({ source: "chatUiScript" }));
+                document.getElementById("$CONNECTOR_ADAPTER_SCRIPT_ID").addEventListener("error", () => reportToIde({ source: "connectorAdapter" }));
+
                 const init = () => {
+                    if (typeof amazonQChat === "undefined") {
+                        reportToIde({ source: "chatUiNotDefined" });
+                    }
                     const hybridChatConnector = connectorAdapter.initiateAdapter(
                         ${MeetQSettings.getInstance().reinvent2024OnboardingCount < MAX_ONBOARDING_PAGE_COUNT},
                         ${MeetQSettings.getInstance().disclaimerAcknowledged},
@@ -202,6 +265,14 @@ class Browser(parent: Disposable, private val mynahAsset: Path, val project: Pro
                     window.resetTopBarClicked = function() {
                         qChat.resetTopBarClicked(qChat.getSelectedTabId())
                     };
+                }
+                // Start when the Chat UI script loads. If it has already run, start once the page body is there.
+                if (typeof amazonQChat === "undefined") {
+                    chatUiScript.addEventListener("load", init);
+                } else if (document.readyState === "loading") {
+                    document.addEventListener("DOMContentLoaded", init);
+                } else {
+                    init();
                 }
             </script>        
         """.trimIndent()
@@ -385,15 +456,20 @@ class Browser(parent: Disposable, private val mynahAsset: Path, val project: Pro
                 </style>
             <html lang="en">
                 <head>
+                    <meta http-equiv="Content-Security-Policy" content="$contentPolicy">
                     <title>AWS Q</title>
                     $jsScripts
                 </head>
                 <body>
                     <div style="text-align: center;">Amazon Q is loading...</div>
-                    <script type="text/javascript">
+                    <script type="text/javascript" nonce="$scriptNonce">
+                        // The nonce is only needed to start this script.
+                        document.currentScript.removeAttribute("nonce");
                         ${ThemeBrowserAdapter().buildJsCodeToUpdateTheme(EditorThemeAdapter.getThemeFromIde())}
                     </script>
-                    <script type="text/javascript">
+                    <script type="text/javascript" nonce="$scriptNonce">
+                        // The nonce is only needed to start this script.
+                        document.currentScript.removeAttribute("nonce");
                         // Custom dropdown for JetBrains
                         (function() {
                             let currentOpenDropdown = null;
@@ -584,8 +660,13 @@ class Browser(parent: Disposable, private val mynahAsset: Path, val project: Pro
         """.trimIndent()
     }
 
-    companion object {
-        private const val MAX_ONBOARDING_PAGE_COUNT = 3
-        private val OBJECT_MAPPER = jacksonObjectMapper()
-    }
+    private fun createScriptNonce(): String =
+        Base64.getEncoder().encodeToString(ByteArray(SCRIPT_NONCE_BYTES).also { SecureRandom().nextBytes(it) })
+
+    private const val MAX_ONBOARDING_PAGE_COUNT = 3
+    private const val CHAT_UI_SCRIPT_ID = "amazonq-chat-ui-script"
+    private const val CONNECTOR_ADAPTER_SCRIPT_ID = "amazonq-connector-adapter-script"
+    private const val MAX_POLICY_REPORTS = 10
+    private const val SCRIPT_NONCE_BYTES = 32
+    private val OBJECT_MAPPER = jacksonObjectMapper()
 }
