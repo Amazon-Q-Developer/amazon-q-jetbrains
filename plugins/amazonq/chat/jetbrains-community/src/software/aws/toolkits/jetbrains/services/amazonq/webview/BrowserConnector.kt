@@ -8,7 +8,6 @@ import com.fasterxml.jackson.databind.node.ObjectNode
 import com.fasterxml.jackson.module.kotlin.readValue
 import com.fasterxml.jackson.module.kotlin.treeToValue
 import com.google.gson.Gson
-import com.intellij.ide.BrowserUtil
 import com.intellij.ide.util.RunOnceUtil
 import com.intellij.openapi.application.runInEdt
 import com.intellij.openapi.application.runReadAction
@@ -105,6 +104,7 @@ import software.aws.toolkits.jetbrains.services.amazonq.lsp.model.aws.chat.StopR
 import software.aws.toolkits.jetbrains.services.amazonq.lsp.model.aws.chat.TELEMETRY_EVENT
 import software.aws.toolkits.jetbrains.services.amazonq.lsp.util.LspEditorUtil
 import software.aws.toolkits.jetbrains.services.amazonq.lsp.util.LspEditorUtil.toUriString
+import software.aws.toolkits.jetbrains.services.amazonq.lsp.util.browseIfWebUrl
 import software.aws.toolkits.jetbrains.services.amazonq.util.command
 import software.aws.toolkits.jetbrains.services.amazonq.util.tabType
 import software.aws.toolkits.jetbrains.services.amazonq.webview.theme.AmazonQTheme
@@ -113,6 +113,7 @@ import software.aws.toolkits.jetbrains.services.amazonqCodeScan.auth.isCodeScanA
 import software.aws.toolkits.jetbrains.services.codemodernizer.utils.isCodeTransformAvailable
 import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.CodeWhispererCodeScanIssue
 import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.CodeWhispererCodeScanManager
+import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.isIssueFileInsideProject
 import software.aws.toolkits.jetbrains.services.codewhisperer.customization.CodeWhispererModelConfigurator
 import software.aws.toolkits.jetbrains.services.codewhisperer.settings.CodeWhispererConfigurable
 import software.aws.toolkits.jetbrains.services.codewhisperer.util.CodeWhispererConstants
@@ -205,7 +206,7 @@ class BrowserConnector(
 
                     // some weird issue preventing deserialization from working
                     "open-user-guide" -> {
-                        BrowserUtil.browse(node.get("userGuideLink").asText())
+                        browseIfWebUrl(node.get("userGuideLink")?.asText())
                     }
                     "send-telemetry" -> {
                         val source = node.get("source")
@@ -440,7 +441,7 @@ class BrowserConnector(
             }
 
             CHAT_LINK_CLICK -> {
-                node.get("params")?.get("link")?.asText()?.let { BrowserUtil.browse(it) }
+                browseIfWebUrl(node.get("params")?.get("link")?.asText())
             }
 
             CHAT_INFO_LINK_CLICK -> {
@@ -703,7 +704,7 @@ class BrowserConnector(
                         val file = LocalFileSystem.getInstance().findFileByIoFile(
                             Path.of(aggregatedIssue.filePath).toFile()
                         )
-                        if (file?.isDirectory == false) {
+                        if (file != null && !file.isDirectory && isIssueFileInsideProject(project, file)) {
                             scannedFiles.add(file)
                             runReadAction {
                                 FileDocumentManager.getInstance().getDocument(file)

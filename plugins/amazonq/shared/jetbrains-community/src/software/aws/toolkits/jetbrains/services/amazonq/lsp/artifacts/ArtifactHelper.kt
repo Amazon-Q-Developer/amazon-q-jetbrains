@@ -56,11 +56,11 @@ class ArtifactHelper(private val lspArtifactsPath: Path = DEFAULT_ARTIFACT_PATH,
         }
     }
 
-    fun deleteOlderLspArtifacts(manifestVersionRanges: ArtifactManager.SupportedManifestVersionRange) {
+    fun deleteOlderLspArtifacts(manifestVersionRanges: ArtifactManager.SupportedManifestVersionRange, keep: Path? = null) {
         val validVersions = getAllLocalLspArtifactsWithinManifestRange(manifestVersionRanges)
 
-        // Keep the latest 2 versions, delete others
-        validVersions.drop(2).forEach { (folder, _) ->
+        // Keep the latest 2 versions and the folder equal to keep, delete others
+        validVersions.drop(2).filter { (folder, _) -> folder != keep }.forEach { (folder, _) ->
             try {
                 folder.toFile().deleteRecursively()
                 logger.info { "Deleted older LSP artifact: ${folder.fileName}" }
@@ -127,9 +127,17 @@ class ArtifactHelper(private val lspArtifactsPath: Path = DEFAULT_ARTIFACT_PATH,
                 ) {
                     if (downloadLspArtifacts(project, temporaryDownloadPath, target) && !target.contents.isNullOrEmpty()) {
                         moveFilesFromSourceToDestination(temporaryDownloadPath, destinationPath)
-                        target.contents
-                            .mapNotNull { it.filename }
-                            .forEach { filename -> extractZipFile(destinationPath.resolve(filename), destinationPath) }
+                        try {
+                            target.contents
+                                .mapNotNull { it.filename }
+                                .forEach { filename -> extractZipFile(destinationPath.resolve(filename), destinationPath) }
+                        } catch (e: LspException) {
+                            // Record the extraction failure here; otherwise the retry loop returns null and the only
+                            // upstream signal is the generic DOWNLOAD_FAILED. A telemetry failure must not hide the
+                            // extraction error, and the rethrow keeps the existing cleanup-and-retry path unchanged.
+                            runCatching { recordArtifactExtractionFailure(project, e) }.onFailure { e.addSuppressed(it) }
+                            throw e
+                        }
                         logger.info { "Successfully downloaded and moved LSP artifacts to $destinationPath" }
 
                         val thirdPartyLicenses = targetVersion.thirdPartyLicenses
@@ -157,6 +165,24 @@ class ArtifactHelper(private val lspArtifactsPath: Path = DEFAULT_ARTIFACT_PATH,
         }
         logger.error { "Failed to download LSP artifacts after $maxDownloadAttempts attempts" }
         return null
+    }
+
+    /**
+     * Records a telemetry event with the error code of an extraction failure: UNZIP_FAILED, or
+     * UNZIP_ENTRY_OUTSIDE_DESTINATION for an entry that resolveZipEntryUnderRoot rejects. This makes it distinct from
+     * the generic [LspException.ErrorCode.DOWNLOAD_FAILED] that ArtifactManager.fetchArtifact throws when
+     * [tryDownloadLspArtifacts] returns null. No dedicated extraction setup stage exists, so the event reuses
+     * [LanguageServerSetupStage.GetServer]. Only the error code is attached, not the exception message, because an
+     * UNZIP_FAILED message can embed a local path.
+     */
+    private fun recordArtifactExtractionFailure(project: Project, exception: LspException) {
+        Telemetry.languageserver.setup.use { telemetry ->
+            telemetry.id("q")
+            telemetry.languageServerSetupStage(LanguageServerSetupStage.GetServer)
+            telemetry.metadata("credentialStartUrl", getStartUrl(project))
+            telemetry.metadata("errorCode", exception.errorCode.name)
+            telemetry.success(false)
+        }
     }
 
     @VisibleForTesting

@@ -22,6 +22,7 @@ import software.amazon.q.core.utils.getLogger
 import software.amazon.q.core.utils.warn
 import software.amazon.q.jetbrains.isDeveloperMode
 import software.amazon.q.jetbrains.services.telemetry.ClientMetadata
+import software.amazon.q.jetbrains.services.telemetry.scrubNames
 import software.aws.toolkits.telemetry.impl.BaseSpan
 import java.time.Instant
 import java.util.concurrent.TimeUnit
@@ -205,7 +206,7 @@ abstract class AbstractBaseSpan<SpanType : AbstractBaseSpan<SpanType>>(internal 
         delegate.recordException(exception)
 
         setAttribute("reason", exception::class.java.canonicalName)
-        setAttribute("reasonDesc", exception.message)
+        setAttribute("reasonDesc", exception.message?.let { scrubNames(it) })
         return this as SpanType
     }
 

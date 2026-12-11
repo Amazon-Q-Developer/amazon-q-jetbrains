@@ -1,0 +1,175 @@
+// Copyright 2026 Amazon.com, Inc. or its affiliates. All Rights Reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+package software.amazon.q.jetbrains.core.credentials
+
+import com.intellij.openapi.application.ApplicationManager
+import com.intellij.testFramework.RuleChain
+import com.intellij.testFramework.runInEdtAndWait
+import org.assertj.core.api.Assertions.assertThat
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.mockito.Mockito.mockConstruction
+import org.mockito.kotlin.any
+import org.mockito.kotlin.doAnswer
+import org.mockito.kotlin.timeout
+import org.mockito.kotlin.verify
+import org.mockito.kotlin.whenever
+import software.amazon.awssdk.services.sso.SsoClient
+import software.amazon.awssdk.services.sso.model.LogoutRequest
+import software.amazon.awssdk.services.ssooidc.SsoOidcClient
+import software.amazon.q.core.utils.test.aString
+import software.amazon.q.jetbrains.core.MockClientManagerRule
+import software.amazon.q.jetbrains.core.credentials.sso.AccessToken
+import software.amazon.q.jetbrains.core.credentials.sso.DeviceAuthorizationGrantToken
+import software.amazon.q.jetbrains.core.credentials.sso.bearer.InteractiveBearerTokenProvider
+import java.time.Instant
+import java.time.temporal.ChronoUnit
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.Executor
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.TimeUnit
+
+class LogoutFromSsoConnectionTest {
+    private val authManagerRule = MockToolkitAuthManagerRule()
+    private val clientManagerRule = MockClientManagerRule()
+
+    @JvmField
+    @Rule
+    val ruleChain = RuleChain(authManagerRule, clientManagerRule)
+
+    private val token = DeviceAuthorizationGrantToken(
+        startUrl = aString(),
+        region = "eu-west-1",
+        accessToken = aString(),
+        expiresAt = Instant.now().plus(1, ChronoUnit.HOURS),
+    )
+
+    private val directExecutor = Executor { it.run() }
+
+    @Before
+    fun setUp() {
+        clientManagerRule.create<SsoOidcClient>()
+    }
+
+    @Test
+    fun `sign-out calls SsoClient logout with the access token off the EDT and closes the client`() {
+        val ssoClient = clientManagerRule.create<SsoClient>()
+        val logoutCall = CompletableFuture<Pair<LogoutRequest, Boolean>>()
+        whenever(ssoClient.logout(any<LogoutRequest>())).thenAnswer {
+            logoutCall.complete(it.getArgument<LogoutRequest>(0) to ApplicationManager.getApplication().isDispatchThread)
+            null
+        }
+        var callbackCount = 0
+
+        withConnection(tokenSupplier = { token }) { connection ->
+            runInEdtAndWait { logoutFromSsoConnection(null, connection) { callbackCount++ } }
+
+            val (request, ranOnEdt) = logoutCall.get(5, TimeUnit.SECONDS)
+            assertThat(request.accessToken()).isEqualTo(token.accessToken)
+            assertThat(ranOnEdt).isFalse()
+            verify(ssoClient, timeout(5000)).close()
+            verify(ssoClient).logout(any<LogoutRequest>())
+            assertConnectionDeleted(connection)
+            assertThat(callbackCount).isEqualTo(1)
+        }
+    }
+
+    @Test
+    fun `sign-out with a token calls logout once with the token and the connection region`() {
+        val logoutCalls = mutableListOf<Pair<String, String>>()
+        var callbackCount = 0
+
+        withConnection(tokenSupplier = { token }) { connection ->
+            logoutFromSsoConnection(connection, { callbackCount++ }, { accessToken, region -> logoutCalls.add(accessToken to region) }, directExecutor)
+
+            assertThat(logoutCalls).containsExactly(token.accessToken to "us-east-1")
+            assertConnectionDeleted(connection)
+            assertThat(callbackCount).isEqualTo(1)
+        }
+    }
+
+    @Test
+    fun `sign-out deletes the connection and invokes the callback when logout throws`() {
+        var callbackCount = 0
+
+        withConnection(tokenSupplier = { token }) { connection ->
+            logoutFromSsoConnection(connection, { callbackCount++ }, { _, _ -> throw IllegalStateException("logout failed") }, directExecutor)
+
+            assertConnectionDeleted(connection)
+            assertThat(callbackCount).isEqualTo(1)
+        }
+    }
+
+    @Test
+    fun `sign-out without a token does not call logout and still completes`() {
+        val logoutCalls = mutableListOf<Pair<String, String>>()
+        var callbackCount = 0
+
+        withConnection(tokenSupplier = { null }) { connection ->
+            logoutFromSsoConnection(connection, { callbackCount++ }, { accessToken, region -> logoutCalls.add(accessToken to region) }, directExecutor)
+
+            assertThat(logoutCalls).isEmpty()
+            assertConnectionDeleted(connection)
+            assertThat(callbackCount).isEqualTo(1)
+        }
+    }
+
+    @Test
+    fun `sign-out does not call logout and still completes when the token cannot be read`() {
+        val logoutCalls = mutableListOf<Pair<String, String>>()
+        var callbackCount = 0
+
+        withConnection(tokenSupplier = { throw IllegalStateException("token cache unreadable") }) { connection ->
+            logoutFromSsoConnection(connection, { callbackCount++ }, { accessToken, region -> logoutCalls.add(accessToken to region) }, directExecutor)
+
+            assertThat(logoutCalls).isEmpty()
+            assertConnectionDeleted(connection)
+            assertThat(callbackCount).isEqualTo(1)
+        }
+    }
+
+    @Test
+    fun `sign-out still completes when the executor rejects the logout task`() {
+        var callbackCount = 0
+
+        withConnection(tokenSupplier = { token }) { connection ->
+            logoutFromSsoConnection(connection, { callbackCount++ }, { _, _ -> }, { throw RejectedExecutionException() })
+
+            assertConnectionDeleted(connection)
+            assertThat(callbackCount).isEqualTo(1)
+        }
+    }
+
+    @Test
+    fun `sign-out does not call logout when the token provider does not support logout`() {
+        val logoutCalls = mutableListOf<Pair<String, String>>()
+        var callbackCount = 0
+
+        withConnection(tokenSupplier = { token }, supportsLogout = false) { connection ->
+            logoutFromSsoConnection(connection, { callbackCount++ }, { accessToken, region -> logoutCalls.add(accessToken to region) }, directExecutor)
+
+            assertThat(logoutCalls).isEmpty()
+            assertConnectionDeleted(connection)
+            assertThat(callbackCount).isEqualTo(1)
+        }
+    }
+
+    private fun assertConnectionDeleted(connection: AwsBearerTokenConnection) {
+        assertThat(ToolkitAuthManager.getInstance().getConnection(connection.id)).isNull()
+    }
+
+    // Like the real provider, the mocked provider returns no token once the connection is deleted.
+    private fun withConnection(tokenSupplier: () -> AccessToken?, supportsLogout: Boolean = true, block: (AwsBearerTokenConnection) -> Unit) {
+        mockConstruction(InteractiveBearerTokenProvider::class.java) { provider, _ ->
+            var disposed = false
+            doAnswer { disposed = true }.whenever(provider).dispose()
+            whenever(provider.supportsLogout()).thenReturn(supportsLogout)
+            whenever(provider.currentToken()).thenAnswer { if (disposed) null else tokenSupplier() }
+        }.use {
+            val connection = authManagerRule.createConnection(ManagedSsoProfile("us-east-1", aString(), listOf(aString())))
+            block(connection as AwsBearerTokenConnection)
+        }
+    }
+}

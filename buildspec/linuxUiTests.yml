@@ -10,6 +10,8 @@ env:
     CI: true
     LOCAL_ENV_RUN: true
     AWS_STS_REGIONAL_ENDPOINTS: regional
+    CODECOV_UPLOADER_VERSION: "v0.8.0"
+    CODECOV_UPLOADER_SHA256: "b37359013b48fbc3b0790d59fc474a52a260fb96e28e1b2c2ae001dc9b9cc996"
 
     DISPLAY: :99
     SCREEN_WIDTH: 1920
@@ -60,7 +62,7 @@ phases:
       - VCS_COMMIT_ID="${CODEBUILD_RESOLVED_SOURCE_VERSION}"
       - CI_BUILD_URL=$(echo $CODEBUILD_BUILD_URL | sed 's/#/%23/g') # Encode `#` in the URL because otherwise the url is clipped in the Codecov.io site
       - CI_BUILD_ID="${CODEBUILD_BUILD_ID}"
-      - test -n "$CODE_COV_TOKEN" && curl -Os https://uploader.codecov.io/latest/linux/codecov && chmod +x codecov || true # this sometimes times out but we don't want to fail the build
+      - test -n "$CODE_COV_TOKEN" && curl -Os "https://uploader.codecov.io/$CODECOV_UPLOADER_VERSION/linux/codecov" && echo "$CODECOV_UPLOADER_SHA256  codecov" | sha256sum -c - && chmod +x codecov || rm -f codecov || true # this sometimes times out but we don't want to fail the build
       - test -n "$CODE_COV_TOKEN" && test -n "$CODEBUILD_BUILD_SUCCEEDING" && ./codecov -t $CODE_COV_TOKEN -F uitest || true
 
 reports:

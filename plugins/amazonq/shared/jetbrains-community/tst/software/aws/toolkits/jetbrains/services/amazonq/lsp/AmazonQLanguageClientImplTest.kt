@@ -7,6 +7,7 @@ package software.aws.toolkits.jetbrains.services.amazonq.lsp
 import com.google.gson.Gson
 import com.google.gson.GsonBuilder
 import com.google.gson.ToNumberPolicy
+import com.intellij.ide.BrowserUtil
 import com.intellij.notification.Notification
 import com.intellij.notification.NotificationAction
 import com.intellij.notification.NotificationType
@@ -19,7 +20,9 @@ import com.intellij.openapi.project.Project
 import com.intellij.testFramework.ApplicationExtension
 import com.intellij.testFramework.junit5.TestDisposable
 import com.intellij.testFramework.replaceService
+import io.mockk.Runs
 import io.mockk.every
+import io.mockk.just
 import io.mockk.mockk
 import io.mockk.mockkObject
 import io.mockk.mockkStatic
@@ -34,9 +37,12 @@ import org.eclipse.lsp4j.ConfigurationItem
 import org.eclipse.lsp4j.ConfigurationParams
 import org.eclipse.lsp4j.MessageActionItem
 import org.eclipse.lsp4j.MessageType
+import org.eclipse.lsp4j.ShowDocumentParams
 import org.eclipse.lsp4j.ShowMessageRequestParams
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.extension.ExtendWith
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.ValueSource
 import software.amazon.awssdk.services.toolkittelemetry.model.MetricUnit
 import software.amazon.q.core.telemetry.DefaultMetricEvent
 import software.amazon.q.core.telemetry.MetricEvent
@@ -544,6 +550,39 @@ class AmazonQLanguageClientImplTest {
             unmockkStatic(NOTIFICATION_UTILS)
         }
     }
+
+    @Test
+    fun `showDocument opens an external https uri in the browser`() {
+        mockkStatic(BrowserUtil::class)
+        try {
+            every { BrowserUtil.open(any()) } just Runs
+
+            val result = sut.showDocument(externalDocument("https://example.com/docs"))
+
+            assertThat(result).isCompletedWithValueMatching { it.isSuccess }
+            verify(exactly = 1) { BrowserUtil.open("https://example.com/docs") }
+        } finally {
+            unmockkStatic(BrowserUtil::class)
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = ["file:///etc/hosts", "myapp://open?item=1"])
+    fun `showDocument does not open an external uri that is not a web url`(uri: String) {
+        mockkStatic(BrowserUtil::class)
+        try {
+            every { BrowserUtil.open(any()) } just Runs
+
+            val result = sut.showDocument(externalDocument(uri))
+
+            assertThat(result).isCompletedWithValueMatching { !it.isSuccess }
+            verify(exactly = 0) { BrowserUtil.open(any()) }
+        } finally {
+            unmockkStatic(BrowserUtil::class)
+        }
+    }
+
+    private fun externalDocument(uri: String) = ShowDocumentParams(uri).apply { external = true }
 
     private fun configurationParams(vararg attributes: String) = ConfigurationParams(
         attributes.map {

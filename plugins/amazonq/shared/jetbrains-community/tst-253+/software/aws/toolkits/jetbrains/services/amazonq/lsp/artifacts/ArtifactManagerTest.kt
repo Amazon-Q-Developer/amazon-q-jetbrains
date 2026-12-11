@@ -96,18 +96,18 @@ class ArtifactManagerTest : BasePlatformTestCase() {
 
         every { artifactHelper.getExistingLspArtifacts(any(), any()) }.returns(false)
         coEvery { artifactHelper.tryDownloadLspArtifacts(any(), any(), any()) } returns tempDir
-        every { artifactHelper.deleteOlderLspArtifacts(any()) } just Runs
+        every { artifactHelper.deleteOlderLspArtifacts(any(), any()) } just Runs
 
         artifactManager.fetchArtifact(project)
 
         coVerify(exactly = 1) { artifactHelper.tryDownloadLspArtifacts(any(), any(), any()) }
-        verify(exactly = 1) { artifactHelper.deleteOlderLspArtifacts(any()) }
+        verify(exactly = 1) { artifactHelper.deleteOlderLspArtifacts(any(), tempDir) }
     }
 
     fun testFetchArtifactDoesNotHaveValidVersionInLocalSystem() = runTest {
         val target = VersionTarget(platform = "temp", arch = "temp")
         val versions = listOf(Version("1.0.0", targets = listOf(target)))
-        val expectedResult = listOf(Pair(tempDir, SemVer("1.0.0", 1, 0, 0)))
+        val expectedResult = listOf(Pair(tempDir.resolve("1.0.0"), SemVer("1.0.0", 1, 0, 0)))
 
         every { artifactManager.getLSPVersionsFromManifestWithSpecifiedRange(any()) }.returns(
             ArtifactManager.LSPVersions(deListedVersions = emptyList(), inRangeVersions = versions)
@@ -119,12 +119,12 @@ class ArtifactManagerTest : BasePlatformTestCase() {
         every { getCurrentArchitecture() }.returns("temp")
 
         every { artifactHelper.getExistingLspArtifacts(any(), any()) }.returns(true)
-        every { artifactHelper.deleteOlderLspArtifacts(any()) } just Runs
+        every { artifactHelper.deleteOlderLspArtifacts(any(), any()) } just Runs
         every { artifactHelper.getAllLocalLspArtifactsWithinManifestRange(any()) }.returns(expectedResult)
 
         artifactManager.fetchArtifact(project)
 
         coVerify(exactly = 0) { artifactHelper.tryDownloadLspArtifacts(any(), any(), any()) }
-        verify(exactly = 1) { artifactHelper.deleteOlderLspArtifacts(any()) }
+        verify(exactly = 1) { artifactHelper.deleteOlderLspArtifacts(any(), tempDir.resolve("1.0.0")) }
     }
 }

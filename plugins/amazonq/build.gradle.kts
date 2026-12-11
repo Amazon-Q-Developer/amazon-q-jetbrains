@@ -6,6 +6,7 @@ import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import de.undercouch.gradle.tasks.download.Download
 import org.jetbrains.intellij.platform.gradle.tasks.PrepareSandboxTask
 import software.aws.toolkits.gradle.changelog.tasks.GeneratePluginChangeLog
+import software.aws.toolkits.gradle.verifySha384
 
 plugins {
     id("toolkit-publishing-conventions")
@@ -86,21 +87,25 @@ data class FlareTarget(
 
 data class FlareContent(
     val url: String,
+    val hashes: List<String>? = null,
 )
+
+val flareManifestFile = downloadFlareManifest.map { it.outputFiles.first() }
+val flareManifest = flareManifestFile.map { jacksonObjectMapper().disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES).readValue(it.readText(), FlareManifest::class.java) }
+
+// use darwin-aarch64 because its the smallest and we're going to throw away everything platform specific
+val latestFlare = flareManifest.map { it.versions.first() }
+val darwinFlare = latestFlare.map { it.targets.first { target -> target.platform == "darwin" && target.arch == "arm64" } }
+// Download names each file after the last segment of its URL
+val flareHashesByFileName = darwinFlare.map { it.contents.associate { content -> content.url.substringAfterLast('/') to content.hashes.orEmpty() } }
 
 val downloadFlareArtifacts by tasks.registering(Download::class) {
     dependsOn(downloadFlareManifest)
     inputs.files(downloadFlareManifest)
 
-    val manifestFile = downloadFlareManifest.map { it.outputFiles.first() }
-    val manifest = manifestFile.map { jacksonObjectMapper().disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES).readValue(it.readText(), FlareManifest::class.java) }
-
-    // use darwin-aarch64 because its the smallest and we're going to throw away everything platform specific
-    val latest = manifest.map { it.versions.first() }
-    val latestVersion = latest.map { it.serverVersion }
-    val licensesUrl = latest.map { it.thirdPartyLicenses }
-    val darwin = latest.map { it.targets.first { target -> target.platform == "darwin" && target.arch == "arm64" } }
-    val contentUrls = darwin.map { it.contents.map { content -> content.url } }
+    val latestVersion = latestFlare.map { it.serverVersion }
+    val licensesUrl = latestFlare.map { it.thirdPartyLicenses }
+    val contentUrls = darwinFlare.map { it.contents.map { content -> content.url } }
 
     val destination = layout.buildDirectory.dir(latestVersion.map { "flare/$it" })
     outputs.dir(destination)
@@ -114,16 +119,21 @@ val downloadFlareArtifacts by tasks.registering(Download::class) {
 val prepareBundledFlare by tasks.registering(Copy::class) {
     dependsOn(downloadFlareArtifacts)
     inputs.files(downloadFlareArtifacts)
+    inputs.property("flareHashes", flareHashesByFileName)
 
     val dest = layout.buildDirectory.dir("tmp/extractFlare")
     into(dest)
     from(downloadFlareArtifacts.map { it.outputFiles.filterNot { file -> file.name.endsWith(".zip") } })
 
     doLast {
+        val hashes = flareHashesByFileName.get()
+        val zips = downloadFlareArtifacts.get().outputFiles.filter { it.name.endsWith(".zip") }
+        zips.forEach { verifySha384(it, hashes[it.name].orEmpty()) }
+
         copy {
             into(dest)
             includeEmptyDirs = false
-            downloadFlareArtifacts.get().outputFiles.filter { it.name.endsWith(".zip") }.forEach {
+            zips.forEach {
                 dest.get().file(it.parentFile.name).asFile.createNewFile()
                 from(zipTree(it)) {
                     include("*.js")

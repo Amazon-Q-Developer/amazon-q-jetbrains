@@ -18,6 +18,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import org.assertj.core.api.Assertions.assertThat
+import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertDoesNotThrow
 import org.junit.jupiter.api.assertThrows
@@ -48,6 +49,9 @@ class OtelBaseTest {
     private companion object {
         @RegisterExtension
         val otelExtension = OtelExtension()
+
+        private val REASON = AttributeKey.stringKey("reason")
+        private val REASON_DESC = AttributeKey.stringKey("reasonDesc")
 
         private fun spanEndArgs() = Stream.of(
             Arguments.of("end()", { span: Span -> span.end() }),
@@ -336,6 +340,62 @@ class OtelBaseTest {
             assertThat(span.getAttribute(AttributeKey.stringKey("stringKey"))).isNull()
             assertThat(span.getAttribute(typedKey)).isNull()
         }
+    }
+
+    @Test
+    fun `recordException sets reasonDesc to the message with home directory path segments replaced`() {
+        val message = "Failed to read /Users/user1/projects/notes.txt"
+        assumeUserNameNotIn(message)
+
+        val span = spanWithRecordedException(IllegalStateException(message))
+
+        assertThat(span.getAttribute(REASON)).isEqualTo("java.lang.IllegalStateException")
+        assertThat(span.getAttribute(REASON_DESC)).isEqualTo("Failed to read /Users/x/x/x.txt")
+    }
+
+    @Test
+    fun `recordException sets reasonDesc to the message with the system user name replaced`() {
+        val prefix = "Permission denied for "
+        val userName = System.getProperty("user.name")
+        assumeTrue(userName != null && userName.length > 2)
+        assumeUserNameNotIn(prefix)
+
+        val span = spanWithRecordedException(IllegalStateException(prefix + userName))
+
+        assertThat(span.getAttribute(REASON)).isEqualTo("java.lang.IllegalStateException")
+        assertThat(span.getAttribute(REASON_DESC)).isEqualTo(prefix + "x")
+    }
+
+    @Test
+    fun `recordException with a null message does not set reasonDesc`() {
+        val span = spanWithRecordedException(IllegalStateException())
+
+        assertThat(span.getAttribute(REASON)).isEqualTo("java.lang.IllegalStateException")
+        assertThat(span.getAttribute(REASON_DESC)).isNull()
+    }
+
+    @Test
+    fun `recordException with a null message keeps an existing reasonDesc`() {
+        spanBuilder("tracer", "span").use {
+            it.reasonDesc("set before")
+            it.recordException(IllegalStateException())
+        }
+
+        assertThat(otelExtension.completedSpans).singleElement().satisfiesKt { span ->
+            assertThat(span.getAttribute(REASON)).isEqualTo("java.lang.IllegalStateException")
+            assertThat(span.getAttribute(REASON_DESC)).isEqualTo("set before")
+        }
+    }
+
+    private fun spanWithRecordedException(exception: Throwable): ReadableSpan {
+        spanBuilder("tracer", "span").use { it.recordException(exception) }
+        return otelExtension.completedSpans.single()
+    }
+
+    // scrubNames replaces the system user name before it replaces path segments, so a match in the input changes the result
+    private fun assumeUserNameNotIn(text: String) {
+        val userName = System.getProperty("user.name")
+        assumeTrue(userName.isNullOrEmpty() || userName !in text)
     }
 
     private fun spanBuilder(tracer: String, spanName: String) = DefaultSpanBuilder(otelExtension.sdk.sdk.getTracer(tracer).spanBuilder(spanName))
