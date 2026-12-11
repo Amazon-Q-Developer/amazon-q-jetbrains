@@ -402,10 +402,9 @@ class CodeWhispererCodeScanSession(val sessionContext: CodeScanSessionContext) {
 }
 
 /**
- * Resolves a code-scan finding's reported [filePath] against the project root and returns the
- * resolved path only when it stays strictly inside [projectRootPath]. Findings whose path resolves
- * outside the project root (for example via "..") resolve to null so such a path cannot be mapped to
- * a file outside the project.
+ * Drops [filePath] up to and including the first occurrence of [projectName] (or keeps all of it when it has none),
+ * joins the rest onto the absolute path of [projectRootPath] and normalizes it. Returns that path when it is strictly
+ * inside [projectRootPath], otherwise null. Symlinks are not resolved here; [isIssueFileInsideProject] checks real paths.
  */
 internal fun resolveScanFindingFile(projectRootPath: String, projectName: String, filePath: String): Path? {
     val root = Path.of(projectRootPath).toAbsolutePath().normalize()
