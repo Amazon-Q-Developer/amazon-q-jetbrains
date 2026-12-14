@@ -3,12 +3,20 @@
 
 package software.aws.toolkits.jetbrains.services.codewhisperer.codescan
 
+import com.intellij.ide.BrowserUtil
 import com.intellij.openapi.application.runReadAction
+import com.intellij.openapi.project.Project
+import com.intellij.openapi.roots.ProjectRootManager
 import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.psi.PsiFile
 import com.intellij.testFramework.PlatformTestUtil
+import com.intellij.testFramework.runInEdtAndGet
 import com.intellij.testFramework.runInEdtAndWait
+import com.intellij.util.ui.UIUtil
+import io.mockk.every
+import io.mockk.mockkStatic
+import io.mockk.unmockkStatic
 import kotlinx.coroutines.test.runTest
 import org.apache.commons.codec.digest.DigestUtils
 import org.assertj.core.api.Assertions.assertThat
@@ -22,8 +30,10 @@ import org.mockito.ArgumentMatchers.anyString
 import org.mockito.internal.verification.Times
 import org.mockito.kotlin.any
 import org.mockito.kotlin.argumentCaptor
+import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.inOrder
+import org.mockito.kotlin.mock
 import org.mockito.kotlin.spy
 import org.mockito.kotlin.stub
 import org.mockito.kotlin.times
@@ -34,21 +44,29 @@ import software.amazon.awssdk.services.codewhispererruntime.model.CreateUploadUr
 import software.amazon.q.core.utils.WaiterTimeoutException
 import software.amazon.q.jetbrains.utils.isInstanceOf
 import software.amazon.q.jetbrains.utils.isInstanceOfSatisfying
+import software.amazon.q.jetbrains.utils.rules.NotificationListenerRule
 import software.amazon.q.jetbrains.utils.rules.PythonCodeInsightTestFixtureRule
 import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.sessionconfig.CodeScanSessionConfig
 import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.sessionconfig.Payload
 import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.sessionconfig.PayloadContext
 import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.utils.applySuggestedFix
+import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.utils.browseIssueLink
 import software.aws.toolkits.jetbrains.services.codewhisperer.util.CodeWhispererConstants
 import software.aws.toolkits.jetbrains.services.codewhisperer.util.CodeWhispererConstants.TOTAL_MILLIS_IN_SECOND
 import software.aws.toolkits.jetbrains.services.codewhisperer.util.getTelemetryErrorMessage
+import software.aws.toolkits.resources.message
 import software.aws.toolkits.telemetry.CodewhispererLanguage
 import java.io.File
 import java.io.FileInputStream
+import java.net.URI
+import java.net.URL
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.Base64
 import java.util.UUID
+import java.util.concurrent.CopyOnWriteArrayList
+import javax.swing.JEditorPane
+import javax.swing.event.HyperlinkEvent
 import kotlin.io.path.relativeTo
 import kotlin.test.assertNotNull
 import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.SuggestedFix as ScanSuggestedFix
@@ -57,6 +75,10 @@ class CodeWhispererCodeScanTest : CodeWhispererCodeScanTestBase(PythonCodeInsigh
     @Rule
     @JvmField
     val outsideFolder = TemporaryFolder()
+
+    @Rule
+    @JvmField
+    val notificationListener = NotificationListenerRule(projectRule, disposableRule.disposable)
 
     private lateinit var psifile: PsiFile
     private lateinit var file: File
@@ -318,6 +340,9 @@ class CodeWhispererCodeScanTest : CodeWhispererCodeScanTestBase(PythonCodeInsigh
         runInEdtAndWait { applySuggestedFix(project, issue) }
 
         assertThat(runReadAction { issue.document.text }).isEqualTo(content)
+        assertThat(notificationListener.notifications.map { it.title to it.content }).containsExactly(
+            message("codewhisperer.codescan.scan_display") to message("codewhisperer.codescan.file_outside_project_fix_not_applied")
+        )
     }
 
     @Test
@@ -329,6 +354,57 @@ class CodeWhispererCodeScanTest : CodeWhispererCodeScanTestBase(PythonCodeInsigh
         runInEdtAndWait { PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue() }
 
         assertThat(runReadAction { issue.document.text }).isEqualTo(content)
+        assertThat(notificationListener.notifications.map { it.title to it.content }).containsExactly(
+            message("codewhisperer.codescan.scan_display") to message("codewhisperer.codescan.file_outside_project_not_modified")
+        )
+    }
+
+    @Test
+    fun `realContentRootPaths returns the real path of the project content root`() {
+        assertThat(realContentRootPaths(project)).contains(psifile.virtualFile.parent.toNioPath().toRealPath())
+    }
+
+    @Test
+    fun `realContentRootPaths resolves a linked root and leaves out a root whose real path cannot be resolved`() {
+        val realRoot = outsideFolder.newFolder("real-root").toPath()
+        val linkTarget = outsideFolder.newFolder("link-target").toPath()
+        val linkedRoot = outsideFolder.root.toPath().resolve("linked-root")
+        createSymbolicLinkOrSkip(linkedRoot, linkTarget)
+        val missingRoot = outsideFolder.root.toPath().resolve("missing-root")
+        // Create the root mocks before stubbing the root manager; Mockito rejects a mock created inside a stubbing.
+        val roots = arrayOf(virtualFileAt(realRoot), virtualFileAt(missingRoot), virtualFileAt(linkedRoot))
+        val rootManager = mock<ProjectRootManager> { on { contentRoots } doReturn roots }
+        val projectWithRoots = mock<Project> { on { getService(ProjectRootManager::class.java) } doReturn rootManager }
+
+        assertThat(realContentRootPaths(projectWithRoots)).containsExactly(realRoot.toRealPath(), linkTarget.toRealPath())
+    }
+
+    @Test
+    fun `issue details open an https link and not a file link`() {
+        val panel = runInEdtAndGet { CodeWhispererCodeScanIssueDetailsPanel(project, issueFor(psifile.virtualFile)) }
+
+        val opened = linksOpenedDuring {
+            runInEdtAndWait {
+                val editorPane = checkNotNull(UIUtil.findComponentOfType(panel, JEditorPane::class.java)) { "The issue details panel has no editor pane" }
+                listOf("file:///etc/hosts", "https://example.com/docs").forEach { link ->
+                    editorPane.fireHyperlinkUpdate(HyperlinkEvent(editorPane, HyperlinkEvent.EventType.ACTIVATED, URL(link), link))
+                }
+            }
+        }
+
+        assertThat(opened).containsExactly("https://example.com/docs")
+    }
+
+    @Test
+    fun `browseIssueLink opens an https link and not a file link or a missing link`() {
+        // The editor popup opens its links through browseIssueLink; the popup itself needs a shown editor.
+        val opened = linksOpenedDuring {
+            assertThat(browseIssueLink(URL("file:///etc/hosts"))).isFalse()
+            assertThat(browseIssueLink(null)).isFalse()
+            assertThat(browseIssueLink(URL("https://example.com/docs"))).isTrue()
+        }
+
+        assertThat(opened).containsExactly("https://example.com/docs")
     }
 
     @Test
@@ -336,7 +412,7 @@ class CodeWhispererCodeScanTest : CodeWhispererCodeScanTestBase(PythonCodeInsigh
         val response = AmazonQCodeFixSession(project).runCodeFixWorkflow(issueFor(outsideFile()))
 
         assertThat(response.getCodeFixJobResponse).isNull()
-        assertThat(response.failureResponse).isEqualTo("The code fix targets a file outside the project.")
+        assertThat(response.failureResponse).isEqualTo(message("codewhisperer.codefix.file_outside_project"))
     }
 
     @Test
@@ -401,6 +477,23 @@ class CodeWhispererCodeScanTest : CodeWhispererCodeScanTestBase(PythonCodeInsigh
         } catch (e: Exception) {
             Assume.assumeNoException("symlinks are not supported on this platform", e)
         }
+    }
+
+    private fun virtualFileAt(nioPath: Path): VirtualFile = mock { on { path } doReturn nioPath.toString() }
+
+    // Records the links passed to BrowserUtil.browse(String), browse(URL) and browse(URI) instead of opening them.
+    private fun linksOpenedDuring(block: () -> Unit): List<String> {
+        val opened = CopyOnWriteArrayList<String>()
+        mockkStatic(BrowserUtil::class)
+        try {
+            every { BrowserUtil.browse(any<String>()) } answers { opened += firstArg<String>() }
+            every { BrowserUtil.browse(any<URL>()) } answers { opened += firstArg<URL>().toString() }
+            every { BrowserUtil.browse(any<URI>()) } answers { opened += firstArg<URI>().toString() }
+            block()
+        } finally {
+            unmockkStatic(BrowserUtil::class)
+        }
+        return opened
     }
 
     private fun findingAt(filePath: String) = """

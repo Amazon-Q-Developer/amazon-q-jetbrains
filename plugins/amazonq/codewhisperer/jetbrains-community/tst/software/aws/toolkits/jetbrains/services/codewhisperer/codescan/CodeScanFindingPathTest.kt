@@ -1,14 +1,23 @@
-// Copyright 2024 Amazon.com, Inc. or its affiliates. All Rights Reserved.
+// Copyright 2026 Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
 
 package software.aws.toolkits.jetbrains.services.codewhisperer.codescan
 
+import com.intellij.openapi.vfs.VirtualFile
 import org.assertj.core.api.Assertions.assertThat
 import org.junit.Assume
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import org.mockito.kotlin.doReturn
+import org.mockito.kotlin.eq
+import org.mockito.kotlin.isNull
+import org.mockito.kotlin.mock
+import org.mockito.kotlin.verify
+import org.mockito.kotlin.verifyNoInteractions
+import org.slf4j.Logger
 import java.nio.file.Files
+import java.nio.file.Path
 import kotlin.io.path.Path
 
 class CodeScanFindingPathTest {
@@ -79,81 +88,170 @@ class CodeScanFindingPathTest {
         assertThat(resolved).isNull()
     }
 
-    // --- isRealPathWithinRoot: follows "..", "." and symlinks ---
+    // --- isRealPathInsideAny: follows "..", "." and symlinks ---
 
     @Test
-    fun `isRealPathWithinRoot accepts a real file inside the root`() {
+    fun `isRealPathInsideAny accepts a real file inside a root`() {
         val proj = projectRoot.newFolder("project").toPath()
         val file = Files.createDirectories(proj.resolve("src")).resolve("App.kt")
         Files.writeString(file, "x")
 
-        assertThat(isRealPathWithinRoot(proj.toString(), file.toString())).isTrue()
+        assertThat(isRealPathInsideAny(file.toString(), listOf(proj.toRealPath()))).isTrue()
     }
 
     @Test
-    fun `isRealPathWithinRoot rejects an absolute path outside the root`() {
+    fun `isRealPathInsideAny accepts a file inside the second of two roots`() {
+        val first = projectRoot.newFolder("first").toPath()
+        val second = projectRoot.newFolder("second").toPath()
+        val file = second.resolve("App.kt")
+        Files.writeString(file, "x")
+
+        assertThat(isRealPathInsideAny(file.toString(), listOf(first.toRealPath(), second.toRealPath()))).isTrue()
+    }
+
+    @Test
+    fun `isRealPathInsideAny rejects a file outside every root`() {
         val proj = projectRoot.newFolder("project").toPath()
-        val outside = projectRoot.newFolder("outside").toPath()
-        val outsideFile = outside.resolve("file.txt")
+        val outsideFile = projectRoot.newFolder("outside").toPath().resolve("file.txt")
         Files.writeString(outsideFile, "x")
 
-        assertThat(isRealPathWithinRoot(proj.toString(), outsideFile.toString())).isFalse()
+        assertThat(isRealPathInsideAny(outsideFile.toString(), listOf(proj.toRealPath()))).isFalse()
+        assertThat(isRealPathInsideAny(outsideFile.toString(), emptyList())).isFalse()
     }
 
     @Test
-    fun `isRealPathWithinRoot rejects a dot-dot path that resolves outside the root`() {
+    fun `isRealPathInsideAny rejects a dot-dot path that resolves outside the root`() {
         val proj = projectRoot.newFolder("project").toPath()
         val outside = projectRoot.newFolder("outside").toPath()
         Files.writeString(outside.resolve("file.txt"), "x")
 
         // proj/../outside/file.txt resolves to a real file outside the project root.
         val outsidePath = proj.resolve("..").resolve("outside").resolve("file.txt").toString()
-        assertThat(isRealPathWithinRoot(proj.toString(), outsidePath)).isFalse()
+        assertThat(isRealPathInsideAny(outsidePath, listOf(proj.toRealPath()))).isFalse()
     }
 
     @Test
-    fun `isRealPathWithinRoot accepts a symlink inside the root that points inside the root`() {
+    fun `isRealPathInsideAny accepts a link inside a root that points inside it`() {
         val proj = projectRoot.newFolder("project").toPath()
         val target = Files.createDirectories(proj.resolve("real")).resolve("target.txt")
         Files.writeString(target, "x")
-        val link = proj.resolve("good-link")
+        val link = createSymbolicLinkOrSkip(proj.resolve("good-link"), target)
+
+        assertThat(isRealPathInsideAny(link.toString(), listOf(proj.toRealPath()))).isTrue()
+    }
+
+    @Test
+    fun `isRealPathInsideAny rejects a link inside a root that points outside it`() {
+        val proj = projectRoot.newFolder("project").toPath()
+        val outsideFile = projectRoot.newFolder("outside").toPath().resolve("file.txt")
+        Files.writeString(outsideFile, "x")
+        val link = createSymbolicLinkOrSkip(proj.resolve("outside-link"), outsideFile)
+
+        // The link is inside the project, but its real target is not.
+        assertThat(isRealPathInsideAny(link.toString(), listOf(proj.toRealPath()))).isFalse()
+    }
+
+    @Test
+    fun `isRealPathInsideAny rejects a path that does not exist`() {
+        val proj = projectRoot.newFolder("project").toPath()
+
+        assertThat(isRealPathInsideAny(proj.resolve("missing.txt").toString(), listOf(proj.toRealPath()))).isFalse()
+    }
+
+    @Test
+    fun `isRealPathInsideAny rejects the root itself`() {
+        val proj = projectRoot.newFolder("project").toPath()
+
+        assertThat(isRealPathInsideAny(proj.toString(), listOf(proj.toRealPath()))).isFalse()
+    }
+
+    @Test
+    fun `isRealPathInsideAny rejects a path that is not valid on this platform`() {
+        val proj = projectRoot.newFolder("project").toPath()
+
+        assertThat(isRealPathInsideAny("$proj/a\u0000b.txt", listOf(proj.toRealPath()))).isFalse()
+    }
+
+    // --- OutsideProjectIssueCounter: counts the issues whose file fails the project check ---
+
+    @Test
+    fun `OutsideProjectIssueCounter keeps a file in the project and counts nothing`() {
+        val proj = projectRoot.newFolder("project").toPath()
+        val inside = proj.resolve("App.kt").also { Files.writeString(it, "x") }
+        val counter = OutsideProjectIssueCounter(listOf(proj.toRealPath()))
+
+        assertThat(counter.isInsideRoots(virtualFileAt(inside))).isTrue()
+        assertThat(counter.count).isZero()
+    }
+
+    @Test
+    fun `OutsideProjectIssueCounter drops a file outside the project and counts its issues`() {
+        val proj = projectRoot.newFolder("project").toPath()
+        val outside = projectRoot.newFolder("outside").toPath().resolve("file.txt").also { Files.writeString(it, "x") }
+        val counter = OutsideProjectIssueCounter(listOf(proj.toRealPath()))
+
+        assertThat(counter.isInsideRoots(virtualFileAt(outside))).isFalse()
+        assertThat(counter.isInsideRoots(virtualFileAt(outside), issueCount = 3)).isFalse()
+        assertThat(counter.count).isEqualTo(4)
+    }
+
+    @Test
+    fun `OutsideProjectIssueCounter drops a link inside the project that points outside it`() {
+        val proj = projectRoot.newFolder("project").toPath()
+        val outside = projectRoot.newFolder("outside").toPath().resolve("file.txt").also { Files.writeString(it, "x") }
+        val link = createSymbolicLinkOrSkip(proj.resolve("outside-link"), outside)
+        val counter = OutsideProjectIssueCounter(listOf(proj.toRealPath()))
+
+        assertThat(counter.isInsideRoots(virtualFileAt(link))).isFalse()
+        assertThat(counter.count).isEqualTo(1)
+    }
+
+    @Test
+    fun `OutsideProjectIssueCounter counts issues added before their file is checked`() {
+        val counter = OutsideProjectIssueCounter(emptyList())
+
+        counter.add()
+        counter.add(issueCount = 2)
+
+        assertThat(counter.count).isEqualTo(3)
+    }
+
+    // The verification names the eager Logger.warn overload that the lazy warn extension calls.
+    @Suppress("LazyLog")
+    @Test
+    fun `OutsideProjectIssueCounter logs the count in one warn line without the path`() {
+        val proj = projectRoot.newFolder("project").toPath()
+        val outside = projectRoot.newFolder("outside").toPath().resolve("file.txt").also { Files.writeString(it, "x") }
+        val counter = OutsideProjectIssueCounter(listOf(proj.toRealPath()))
+        counter.isInsideRoots(virtualFileAt(outside), issueCount = 2)
+        val log = mock<Logger> { on { isWarnEnabled } doReturn true }
+
+        counter.warnIfAny(log)
+
+        verify(log).warn(eq("Code review issues not shown because their file is outside the project: 2"), isNull<Throwable>())
+    }
+
+    @Test
+    fun `OutsideProjectIssueCounter logs nothing when no issue was dropped`() {
+        val proj = projectRoot.newFolder("project").toPath()
+        val inside = proj.resolve("App.kt").also { Files.writeString(it, "x") }
+        val counter = OutsideProjectIssueCounter(listOf(proj.toRealPath()))
+        counter.isInsideRoots(virtualFileAt(inside))
+        val log = mock<Logger> { on { isWarnEnabled } doReturn true }
+
+        counter.warnIfAny(log)
+
+        verifyNoInteractions(log)
+    }
+
+    private fun virtualFileAt(nioPath: Path): VirtualFile = mock { on { path } doReturn nioPath.toString() }
+
+    private fun createSymbolicLinkOrSkip(link: Path, target: Path): Path {
         try {
             Files.createSymbolicLink(link, target)
         } catch (e: Exception) {
-            Assume.assumeNoException("symlinks not supported on this platform", e)
+            Assume.assumeNoException("symlinks are not supported on this platform", e)
         }
-
-        assertThat(isRealPathWithinRoot(proj.toString(), link.toString())).isTrue()
-    }
-
-    @Test
-    fun `isRealPathWithinRoot rejects a symlink inside the root that points outside the root`() {
-        val proj = projectRoot.newFolder("project").toPath()
-        val outside = projectRoot.newFolder("outside").toPath()
-        val outsideFile = outside.resolve("file.txt")
-        Files.writeString(outsideFile, "x")
-        val link = proj.resolve("outside-link")
-        try {
-            Files.createSymbolicLink(link, outsideFile)
-        } catch (e: Exception) {
-            Assume.assumeNoException("symlinks not supported on this platform", e)
-        }
-
-        // The link lives inside the project, but its real target is outside — it must be rejected.
-        assertThat(isRealPathWithinRoot(proj.toString(), link.toString())).isFalse()
-    }
-
-    @Test
-    fun `isRealPathWithinRoot rejects a path that does not exist`() {
-        val proj = projectRoot.newFolder("project").toPath()
-
-        assertThat(isRealPathWithinRoot(proj.toString(), proj.resolve("missing.txt").toString())).isFalse()
-    }
-
-    @Test
-    fun `isRealPathWithinRoot rejects the root itself`() {
-        val proj = projectRoot.newFolder("project").toPath()
-
-        assertThat(isRealPathWithinRoot(proj.toString(), proj.toString())).isFalse()
+        return link
     }
 }

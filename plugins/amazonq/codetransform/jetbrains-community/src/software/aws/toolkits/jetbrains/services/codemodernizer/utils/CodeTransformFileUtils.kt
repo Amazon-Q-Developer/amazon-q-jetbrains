@@ -20,6 +20,7 @@ import software.amazon.q.core.utils.info
 import software.amazon.q.core.utils.putNextEntry
 import software.amazon.q.core.utils.warn
 import software.amazon.q.jetbrains.core.coroutines.getCoroutineBgContext
+import software.aws.toolkits.jetbrains.services.amazonq.lsp.util.resolveZipEntryUnderRoot
 import software.aws.toolkits.jetbrains.services.codemodernizer.CodeModernizerManager.Companion.LOG
 import software.aws.toolkits.jetbrains.services.codemodernizer.constants.HIL_ARTIFACT_DIR_NAME
 import software.aws.toolkits.jetbrains.services.codemodernizer.constants.HIL_ARTIFACT_POMFOLDER_DIR_NAME
@@ -44,7 +45,6 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.nio.file.Files
-import java.nio.file.InvalidPathException
 import java.nio.file.Path
 import java.util.zip.ZipFile
 import kotlin.io.path.Path
@@ -146,26 +146,6 @@ fun parseBuildFile(buildFile: VirtualFile?): String? {
 }
 
 /**
- * Returns [entryName] resolved against the absolute path of [destDir] and normalized. Throws [IllegalArgumentException]
- * when [entryName] is not a valid path on this platform, or when the result is [destDir] itself or not under it.
- */
-internal fun resolveZipEntryUnderRoot(destDir: Path, entryName: String): Path {
-    val root = destDir.toAbsolutePath().normalize()
-    // entryName comes from the archive; strip control characters and line separators and truncate it before it
-    // can reach logs or telemetry through an exception message.
-    val safeName = entryName.take(100).filter { !it.isISOControl() && it != '\u2028' && it != '\u2029' }
-    val destPath = try {
-        root.resolve(entryName).normalize()
-    } catch (e: InvalidPathException) {
-        throw IllegalArgumentException("Code Transform zip entry has an invalid name: $safeName")
-    }
-    require(destPath != root && destPath.startsWith(root)) {
-        "Code Transform zip entry resolves outside the extraction directory: $safeName"
-    }
-    return destPath
-}
-
-/**
  * Unzips a zip into a dir. Returns the true when successfully unzips the file pointed to by [zipFilePath] to [destDir]
  *
  * @throws IllegalArgumentException if the name that unzipFile writes for an extracted file entry is not a valid path,
@@ -210,8 +190,8 @@ fun unzipFile(zipFilePath: Path, destDir: Path, isSqlMetadata: Boolean = false, 
 
 /**
  * Extracts the SQL metadata zip at [zipPath] into [destDir] and returns its `.sct` file. Returns null when the zip has
- * no `.sct` file, when [unzipFile] rejects one of its entries (nothing is extracted in that case), or when the file
- * cannot be read as a zip.
+ * no `.sct` file, when [unzipFile] rejects one of its entries (nothing is extracted in that case), when the file
+ * cannot be read as a zip, or when writing an extracted file fails.
  */
 fun extractSctMetadataFile(zipPath: Path, destDir: File): File? {
     try {
@@ -222,7 +202,7 @@ fun extractSctMetadataFile(zipPath: Path, destDir: File): File? {
     } catch (e: IOException) {
         // The user can select any file, for example one that is not a zip or a truncated zip. The exception message
         // can contain a path built from an entry name, so log only the exception type.
-        getLogger<CodeTransformChatController>().warn { "Could not read the SQL metadata zip: ${e.javaClass.name}" }
+        getLogger<CodeTransformChatController>().warn { "Could not extract the SQL metadata zip: ${e.javaClass.name}" }
         return null
     }
     return destDir.listFiles { file -> file.name.endsWith(".sct") }?.firstOrNull()

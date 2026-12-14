@@ -56,7 +56,7 @@ class AmazonQCodeFixSession(val project: Project) {
                 LOG.warn { "Skipping code fix: the target file resolves outside the project" }
                 return CodeFixResponse(
                     getCodeFixJobResponse = null,
-                    failureResponse = "The code fix targets a file outside the project."
+                    failureResponse = message("codewhisperer.codefix.file_outside_project")
                 )
             }
 

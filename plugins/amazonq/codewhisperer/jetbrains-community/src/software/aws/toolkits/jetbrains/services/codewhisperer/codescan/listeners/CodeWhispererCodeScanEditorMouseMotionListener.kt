@@ -4,7 +4,6 @@
 package software.aws.toolkits.jetbrains.services.codewhisperer.codescan.listeners
 
 import com.intellij.icons.AllIcons
-import com.intellij.ide.BrowserUtil
 import com.intellij.ide.ui.laf.darcula.ui.DarculaButtonUI
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.editor.event.EditorMouseEvent
@@ -27,6 +26,7 @@ import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.utils.add
 import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.utils.additionForegroundColor
 import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.utils.applyFix
 import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.utils.applySuggestedFix
+import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.utils.browseIssueLink
 import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.utils.codeBlockBackgroundColor
 import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.utils.codeBlockBorderColor
 import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.utils.codeBlockForegroundColor
@@ -138,7 +138,7 @@ class CodeWhispererCodeScanEditorMouseMotionListener(private val project: Projec
                             }
                         }
                         else -> {
-                            BrowserUtil.browse(he.url)
+                            browseIssueLink(he.url)
                         }
                     }
                     hidePopup()

@@ -4,9 +4,11 @@
 package software.amazon.q.jetbrains.core.credentials
 
 import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.progress.ProcessCanceledException
 import com.intellij.testFramework.RuleChain
 import com.intellij.testFramework.runInEdtAndWait
 import org.assertj.core.api.Assertions.assertThat
+import org.assertj.core.api.Assertions.assertThatThrownBy
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -26,6 +28,7 @@ import software.amazon.q.jetbrains.core.credentials.sso.DeviceAuthorizationGrant
 import software.amazon.q.jetbrains.core.credentials.sso.bearer.InteractiveBearerTokenProvider
 import java.time.Instant
 import java.time.temporal.ChronoUnit
+import java.util.concurrent.CancellationException
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.Executor
 import java.util.concurrent.RejectedExecutionException
@@ -131,6 +134,16 @@ class LogoutFromSsoConnectionTest {
     }
 
     @Test
+    fun `sign-out deletes the connection, invokes the callback and rethrows a ProcessCanceledException from the token read`() {
+        assertCancellationFromTokenReadPropagates(ProcessCanceledException())
+    }
+
+    @Test
+    fun `sign-out deletes the connection, invokes the callback and rethrows a CancellationException from the token read`() {
+        assertCancellationFromTokenReadPropagates(CancellationException("token read cancelled"))
+    }
+
+    @Test
     fun `sign-out still completes when the executor rejects the logout task`() {
         var callbackCount = 0
 
@@ -153,6 +166,21 @@ class LogoutFromSsoConnectionTest {
             assertThat(logoutCalls).isEmpty()
             assertConnectionDeleted(connection)
             assertThat(callbackCount).isEqualTo(1)
+        }
+    }
+
+    private fun assertCancellationFromTokenReadPropagates(cancellation: RuntimeException) {
+        val submittedTasks = mutableListOf<Runnable>()
+        var callbackCount = 0
+
+        withConnection(tokenSupplier = { throw cancellation }) { connection ->
+            assertThatThrownBy {
+                logoutFromSsoConnection(connection, { callbackCount++ }, { _, _ -> }, { submittedTasks.add(it) })
+            }.isSameAs(cancellation)
+
+            assertConnectionDeleted(connection)
+            assertThat(callbackCount).isEqualTo(1)
+            assertThat(submittedTasks).isEmpty()
         }
     }
 

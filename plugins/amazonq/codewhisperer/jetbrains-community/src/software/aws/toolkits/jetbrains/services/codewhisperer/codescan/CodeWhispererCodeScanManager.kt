@@ -208,8 +208,8 @@ class CodeWhispererCodeScanManager(val project: Project, private val defaultScop
         if (!isIssueFileAllowed(project, issue)) {
             LOG.warn { "Skipping ignore comment: the target file resolves outside the project" }
             notifyWarn(
-                "Ignore finding",
-                "This finding targets a file outside the project and was not modified.",
+                message("codewhisperer.codescan.scan_display"),
+                message("codewhisperer.codescan.file_outside_project_not_modified"),
                 project
             )
             return

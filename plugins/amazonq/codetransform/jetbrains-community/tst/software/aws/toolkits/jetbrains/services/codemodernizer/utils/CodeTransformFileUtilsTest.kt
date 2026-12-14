@@ -3,7 +3,6 @@
 
 package software.aws.toolkits.jetbrains.services.codemodernizer.utils
 
-import com.intellij.openapi.util.SystemInfo
 import org.assertj.core.api.Assertions.assertThat
 import org.assertj.core.api.Assertions.assertThatThrownBy
 import org.junit.Rule
@@ -21,67 +20,6 @@ class CodeTransformFileUtilsTest {
     val folder = TemporaryFolder()
 
     @Test
-    fun `resolveZipEntryUnderRoot keeps a normal nested entry under the destination`() {
-        val root = folder.newFolder("dest").toPath()
-        assertThat(resolveZipEntryUnderRoot(root, "sources/Foo.java"))
-            .isEqualTo(root.toAbsolutePath().normalize().resolve("sources/Foo.java"))
-    }
-
-    @Test
-    fun `resolveZipEntryUnderRoot rejects a parent entry that resolves outside the destination`() {
-        val root = folder.newFolder("dest").toPath()
-        // Control: without the containment check, the same resolve is outside the destination.
-        assertThat(root.resolve("../outside.txt").normalize().startsWith(root.toAbsolutePath().normalize())).isFalse()
-        assertThatThrownBy { resolveZipEntryUnderRoot(root, "../outside.txt") }
-            .isInstanceOf(IllegalArgumentException::class.java)
-    }
-
-    @Test
-    fun `resolveZipEntryUnderRoot rejects absolute and sibling-prefix entries`() {
-        val root = folder.newFolder("dest").toPath()
-        assertThatThrownBy { resolveZipEntryUnderRoot(root, "/outside/file.txt") }
-            .isInstanceOf(IllegalArgumentException::class.java)
-        assertThatThrownBy { resolveZipEntryUnderRoot(root, "../dest-sibling/x.txt") }
-            .isInstanceOf(IllegalArgumentException::class.java)
-    }
-
-    @Test
-    fun `resolveZipEntryUnderRoot rejects an entry that resolves to the destination itself`() {
-        val root = folder.newFolder("dest").toPath()
-        assertThatThrownBy { resolveZipEntryUnderRoot(root, "sources/..") }
-            .isInstanceOf(IllegalArgumentException::class.java)
-    }
-
-    @Test
-    fun `resolveZipEntryUnderRoot applies the platform meaning of a backslash`() {
-        val root = folder.newFolder("dest").toPath()
-        if (SystemInfo.isWindows) {
-            // `\` separates segments on Windows, so the `..` segment leaves the destination.
-            assertThatThrownBy { resolveZipEntryUnderRoot(root, "..\\outside.txt") }
-                .isInstanceOf(IllegalArgumentException::class.java)
-        } else {
-            // Elsewhere `\` is part of the file name, so the entry stays in the destination.
-            assertThat(resolveZipEntryUnderRoot(root, "..\\outside.txt"))
-                .isEqualTo(root.toAbsolutePath().normalize().resolve("..\\outside.txt"))
-        }
-    }
-
-    @Test
-    fun `resolveZipEntryUnderRoot rejects a name with control characters and keeps them out of the message`() {
-        val root = folder.newFolder("dest").toPath()
-        // Invalid-path branch (NUL): resolve() throws before the containment check; the message must still leave them out.
-        assertThatThrownBy { resolveZipEntryUnderRoot(root, "a\u0000\nSECOND.txt") }
-            .isInstanceOf(IllegalArgumentException::class.java)
-            .hasMessageNotContaining("\u0000")
-            .hasMessageNotContaining("\n")
-        // A parent entry with a newline: the thrown message leaves out the newline. Windows rejects the newline as an
-        // invalid path; elsewhere the entry resolves outside the destination.
-        assertThatThrownBy { resolveZipEntryUnderRoot(root, "../a\nSECOND") }
-            .isInstanceOf(IllegalArgumentException::class.java)
-            .hasMessageNotContaining("\n")
-    }
-
-    @Test
     fun `unzipFile extracts a normal archive under the destination`() {
         val zip = folder.newFile("good.zip").toPath()
         ZipOutputStream(FileOutputStream(zip.toFile())).use { zos ->
@@ -94,6 +32,35 @@ class CodeTransformFileUtilsTest {
         assertThat(unzipFile(zip, dest)).isTrue()
         assertThat(dest.resolve("sources/Foo.java")).exists()
         assertThat(dest.resolve("sources/Foo.java").readText()).isEqualTo("class Foo {}")
+    }
+
+    @Test
+    fun `unzipFile extracts an entry with an absolute name under the destination`() {
+        val zip = folder.newFile("absolute.zip").toPath()
+        ZipOutputStream(FileOutputStream(zip.toFile())).use { zos ->
+            zos.putNextEntry(ZipEntry("/outside/file.txt"))
+            zos.write("inside".toByteArray())
+            zos.closeEntry()
+        }
+        val dest = folder.newFolder("out").toPath()
+
+        assertThat(unzipFile(zip, dest)).isTrue()
+        assertThat(dest.resolve("outside/file.txt").readText()).isEqualTo("inside")
+    }
+
+    @Test
+    fun `unzipFile rejects an entry that resolves outside the destination with the shared message`() {
+        val zip = folder.newFile("parent.zip").toPath()
+        ZipOutputStream(FileOutputStream(zip.toFile())).use { zos ->
+            zos.putNextEntry(ZipEntry("../outside.txt"))
+            zos.write("outside".toByteArray())
+            zos.closeEntry()
+        }
+        val dest = folder.newFolder("out").toPath()
+
+        assertThatThrownBy { unzipFile(zip, dest) }
+            .isInstanceOf(IllegalArgumentException::class.java)
+            .hasMessage("Zip entry '../outside.txt' resolves outside the extraction directory")
     }
 
     @Test

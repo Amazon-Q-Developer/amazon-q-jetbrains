@@ -40,6 +40,7 @@ import software.aws.toolkits.telemetry.CredentialType
 import software.aws.toolkits.telemetry.Result
 import java.time.Duration
 import java.time.Instant
+import java.util.concurrent.CancellationException
 import java.util.concurrent.Executor
 
 sealed interface ToolkitConnection {
@@ -220,6 +221,7 @@ fun logoutFromSsoConnection(project: Project?, connection: AwsBearerTokenConnect
 /**
  * Submits [portalLogout] to [executor] when the connection's token provider supports logout and holds a token,
  * then deletes the connection and invokes [callback] regardless of the result of that call.
+ * A cancellation before or while [portalLogout] is submitted still deletes the connection and invokes [callback], then propagates.
  */
 @VisibleForTesting
 fun logoutFromSsoConnection(
@@ -229,10 +231,13 @@ fun logoutFromSsoConnection(
     executor: Executor,
 ) {
     try {
-        submitPortalLogout(connection, portalLogout, executor)
-        ToolkitAuthManager.getInstance().deleteConnection(connection.id)
-        if (connection is ProfileSsoManagedBearerSsoConnection) {
-            deleteSsoConnection(connection)
+        try {
+            submitPortalLogout(connection, portalLogout, executor)
+        } finally {
+            ToolkitAuthManager.getInstance().deleteConnection(connection.id)
+            if (connection is ProfileSsoManagedBearerSsoConnection) {
+                deleteSsoConnection(connection)
+            }
         }
     } finally {
         callback()
@@ -251,8 +256,12 @@ private fun submitPortalLogout(connection: AwsBearerTokenConnection, portalLogou
                 getLogger<ToolkitAuthManager>().warn(e) { "SSO portal logout failed" }
             }
         }
+    } catch (e: ProcessCanceledException) {
+        throw e
+    } catch (e: CancellationException) {
+        throw e
     } catch (e: Exception) {
-        getLogger<ToolkitAuthManager>().warn { "Skipped SSO portal logout: ${e::class.java.name}" }
+        getLogger<ToolkitAuthManager>().warn(e) { "Skipped SSO portal logout" }
     }
 }
 

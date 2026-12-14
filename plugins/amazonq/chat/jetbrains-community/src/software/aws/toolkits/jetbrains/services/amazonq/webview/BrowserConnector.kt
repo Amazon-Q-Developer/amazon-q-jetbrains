@@ -113,7 +113,8 @@ import software.aws.toolkits.jetbrains.services.amazonqCodeScan.auth.isCodeScanA
 import software.aws.toolkits.jetbrains.services.codemodernizer.utils.isCodeTransformAvailable
 import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.CodeWhispererCodeScanIssue
 import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.CodeWhispererCodeScanManager
-import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.isIssueFileInsideProject
+import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.OutsideProjectIssueCounter
+import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.realContentRootPaths
 import software.aws.toolkits.jetbrains.services.codewhisperer.customization.CodeWhispererModelConfigurator
 import software.aws.toolkits.jetbrains.services.codewhisperer.settings.CodeWhispererConfigurable
 import software.aws.toolkits.jetbrains.services.codewhisperer.util.CodeWhispererConstants
@@ -698,13 +699,17 @@ class BrowserConnector(
         try {
             val findings = deserializeFindings(responsePayload)
             val scannedFiles = mutableListOf<VirtualFile>()
+            // Resolve the content roots only when the reply lists an issue file; most chat replies list none.
+            val outsideProjectIssues = OutsideProjectIssueCounter(
+                if (findings.any { it.body.isNotEmpty() }) realContentRootPaths(project) else emptyList()
+            )
             val mappedFindings = buildList {
                 for (finding in findings) {
                     for (aggregatedIssue in finding.body) {
                         val file = LocalFileSystem.getInstance().findFileByIoFile(
                             Path.of(aggregatedIssue.filePath).toFile()
                         )
-                        if (file != null && !file.isDirectory && isIssueFileInsideProject(project, file)) {
+                        if (file != null && !file.isDirectory && outsideProjectIssues.isInsideRoots(file, aggregatedIssue.issues.size)) {
                             scannedFiles.add(file)
                             runReadAction {
                                 FileDocumentManager.getInstance().getDocument(file)
@@ -748,6 +753,7 @@ class BrowserConnector(
                     }
                 }
             }
+            outsideProjectIssues.warnIfAny(LOG)
 
             if (mappedFindings.isNotEmpty()) {
                 CodeWhispererCodeScanManager.getInstance(project)

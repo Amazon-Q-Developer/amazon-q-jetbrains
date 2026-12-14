@@ -38,6 +38,7 @@ import software.amazon.q.jetbrains.utils.notifyWarn
 import software.amazon.q.jetbrains.utils.pluginAwareExecuteOnPooledThread
 import software.aws.toolkits.jetbrains.services.amazonq.lsp.model.aws.textDocument.InlineCompletionReference
 import software.aws.toolkits.jetbrains.services.amazonq.lsp.model.aws.textDocument.InlineCompletionReferencePosition
+import software.aws.toolkits.jetbrains.services.amazonq.lsp.util.browseIfWebUrl
 import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.CodeWhispererCodeScanHighlightingFilesPanel
 import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.CodeWhispererCodeScanIssue
 import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.CodeWhispererCodeScanManager
@@ -56,6 +57,7 @@ import software.aws.toolkits.jetbrains.services.codewhisperer.util.runIfIdcConne
 import software.aws.toolkits.resources.message
 import software.aws.toolkits.telemetry.CodeFixAction
 import software.aws.toolkits.telemetry.Result
+import java.net.URL
 import javax.swing.Icon
 
 val codeBlockBackgroundColor = JBColor.namedColor("Editor.background", JBColor(0xf7f8fa, 0x2b2d30))
@@ -388,14 +390,17 @@ fun sendCodeRemediationTelemetryToServiceApi(
     }
 }
 
+/** Opens [url], a link in the details of a code issue, through [browseIfWebUrl] and returns its result. */
+internal fun browseIssueLink(url: URL?): Boolean = browseIfWebUrl(url?.toString())
+
 fun applySuggestedFix(project: Project, issue: CodeWhispererCodeScanIssue) {
     // Patch only a file inside the project's content roots once "..", "." and symlinks are resolved,
     // or the file the user chose for a file review outside the project.
     if (!isIssueFileAllowed(issue.project, issue)) {
         LOG.warn { "Skipping Apply fix: the target file resolves outside the project" }
         notifyWarn(
-            "Apply fix",
-            "The suggested fix targets a file outside the project and was not applied.",
+            message("codewhisperer.codescan.scan_display"),
+            message("codewhisperer.codescan.file_outside_project_fix_not_applied"),
             issue.project
         )
         return

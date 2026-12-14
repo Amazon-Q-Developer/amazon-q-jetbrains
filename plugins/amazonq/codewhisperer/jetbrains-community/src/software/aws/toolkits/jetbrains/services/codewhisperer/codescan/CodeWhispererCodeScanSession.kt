@@ -19,6 +19,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.time.withTimeout
 import kotlinx.coroutines.withContext
+import org.slf4j.Logger
 import software.amazon.awssdk.services.codewhispererruntime.model.ArtifactType
 import software.amazon.awssdk.services.codewhispererruntime.model.CodeAnalysisFindingsSchema
 import software.amazon.awssdk.services.codewhispererruntime.model.CodeAnalysisStatus
@@ -36,6 +37,7 @@ import software.amazon.q.core.utils.debug
 import software.amazon.q.core.utils.error
 import software.amazon.q.core.utils.getLogger
 import software.amazon.q.core.utils.info
+import software.amazon.q.core.utils.warn
 import software.amazon.q.jetbrains.utils.assertIsNonDispatchThread
 import software.aws.toolkits.jetbrains.services.amazonq.profile.QRegionProfileManager
 import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.sessionconfig.CodeScanSessionConfig
@@ -326,11 +328,16 @@ class CodeWhispererCodeScanSession(val sessionContext: CodeScanSessionContext) {
         val reviewedFileOutsideProject = sessionContext.sessionConfig.getSelectedFile()
             ?.takeIf { sessionContext.codeAnalysisScope == CodeWhispererConstants.CodeAnalysisScope.FILE }
             ?.takeIf { isOutsideContentRoots(sessionContext.project, it) }
-        return scanRecommendations.mapNotNull { recommendation ->
+        val outsideProjectIssues = OutsideProjectIssueCounter(realContentRootPaths(sessionContext.project))
+        val issues = scanRecommendations.mapNotNull { recommendation ->
             val file = try {
-                resolveScanFindingFile(projectRootPath, sessionContext.project.name, recommendation.filePath)
+                val findingPath = resolveScanFindingFile(projectRootPath, sessionContext.project.name, recommendation.filePath)
+                if (findingPath == null) {
+                    outsideProjectIssues.add()
+                }
+                findingPath
                     ?.let { LocalFileSystem.getInstance().findFileByIoFile(it.toFile()) }
-                    ?.takeIf { it == reviewedFileOutsideProject || isIssueFileInsideProject(sessionContext.project, it) }
+                    ?.takeIf { it == reviewedFileOutsideProject || outsideProjectIssues.isInsideRoots(it) }
             } catch (e: Exception) {
                 LOG.debug { "Cannot find file at location ${recommendation.filePath}" }
                 null
@@ -380,6 +387,8 @@ class CodeWhispererCodeScanSession(val sessionContext: CodeScanSessionContext) {
                 issue.rangeHighlighter = issue.addRangeHighlighter()
             }
         }
+        outsideProjectIssues.warnIfAny(LOG)
+        return issues
     }
 
     private fun isProjectScope(): Boolean = sessionContext.codeAnalysisScope == CodeWhispererConstants.CodeAnalysisScope.PROJECT
@@ -404,7 +413,8 @@ class CodeWhispererCodeScanSession(val sessionContext: CodeScanSessionContext) {
 /**
  * Drops [filePath] up to and including the first occurrence of [projectName] (or keeps all of it when it has none),
  * joins the rest onto the absolute path of [projectRootPath] and normalizes it. Returns that path when it is strictly
- * inside [projectRootPath], otherwise null. Symlinks are not resolved here; [isIssueFileInsideProject] checks real paths.
+ * inside [projectRootPath], otherwise null. Throws [java.nio.file.InvalidPathException] when [projectRootPath] or the
+ * joined path is not a valid path on this platform. Symlinks are not resolved here; [isRealPathInsideAny] checks real paths.
  */
 internal fun resolveScanFindingFile(projectRootPath: String, projectName: String, filePath: String): Path? {
     val root = Path.of(projectRootPath).toAbsolutePath().normalize()
@@ -413,35 +423,77 @@ internal fun resolveScanFindingFile(projectRootPath: String, projectName: String
 }
 
 /**
- * True when [candidatePath] resolves to a real file strictly inside [rootPath], following symlinks
- * and "." / ".." via [Path.toRealPath]. A path that does not exist, resolves to the root itself, or
- * cannot be resolved returns false, so a path or a symlink that resolves outside the project root is
- * never treated as being inside it.
+ * Real paths of [project]'s content roots. One read action reads the roots, and each root's real path is resolved
+ * after that read action. A root whose real path cannot be resolved is left out.
  */
-internal fun isRealPathWithinRoot(rootPath: String, candidatePath: String): Boolean =
-    try {
-        val root = Path.of(rootPath).toRealPath()
-        val candidate = Path.of(candidatePath).toRealPath()
-        candidate != root && candidate.startsWith(root)
-    } catch (e: Exception) {
-        false
+fun realContentRootPaths(project: Project): List<Path> {
+    val contentRoots = runReadAction { ProjectRootManager.getInstance(project).contentRoots }
+    return contentRoots.mapNotNull { root ->
+        try {
+            Path.of(root.path).toRealPath()
+        } catch (e: Exception) {
+            null
+        }
     }
+}
+
+/**
+ * True when the real path of [candidatePath] (symlinks and "." / ".." resolved) is strictly inside one of [realRoots],
+ * which are expected to be real paths already, as [realContentRootPaths] returns them. A path that does not exist or
+ * cannot be resolved returns false.
+ */
+fun isRealPathInsideAny(candidatePath: String, realRoots: List<Path>): Boolean {
+    val candidate = try {
+        Path.of(candidatePath).toRealPath()
+    } catch (e: Exception) {
+        return false
+    }
+    return realRoots.any { root -> candidate != root && candidate.startsWith(root) }
+}
 
 /**
  * True when the real path of [file] (symlinks and "." / ".." resolved) is strictly inside the real path of one of
  * [project]'s content roots. Real paths are compared, so the result does not depend on whether the project or the
- * file is reached through a symlinked folder. Used for code-scan and agentic review findings, and through
- * [isIssueFileAllowed] for applySuggestedFix, ignoreSingleIssue and the code-fix zip.
+ * file is reached through a symlinked folder. Used through [isIssueFileAllowed] for applySuggestedFix,
+ * ignoreSingleIssue and the code-fix zip.
  */
-fun isIssueFileInsideProject(project: Project, file: VirtualFile): Boolean {
-    val contentRoots = runReadAction { ProjectRootManager.getInstance(project).contentRoots }
-    return contentRoots.any { isRealPathWithinRoot(it.path, file.path) }
+fun isIssueFileInsideProject(project: Project, file: VirtualFile): Boolean =
+    isRealPathInsideAny(file.path, realContentRootPaths(project))
+
+/**
+ * Checks issue files against [realRoots] with [isRealPathInsideAny] and counts the code review issues that are not
+ * shown because their file is outside the project.
+ */
+class OutsideProjectIssueCounter(private val realRoots: List<Path>) {
+    /** Issues counted by [isInsideRoots] and [add]. */
+    var count: Int = 0
+        private set
+
+    /** Returns [isRealPathInsideAny] for [file]. When that is false, adds [issueCount] to [count]. */
+    fun isInsideRoots(file: VirtualFile, issueCount: Int = 1): Boolean =
+        isRealPathInsideAny(file.path, realRoots).also { isInside ->
+            if (!isInside) {
+                count += issueCount
+            }
+        }
+
+    /** Adds [issueCount] to [count], for issues dropped before their file is checked. */
+    fun add(issueCount: Int = 1) {
+        count += issueCount
+    }
+
+    /** Logs [count] in one WARN line when it is above zero. The line has no path or file name. */
+    fun warnIfAny(log: Logger) {
+        if (count > 0) {
+            log.warn { "Code review issues not shown because their file is outside the project: $count" }
+        }
+    }
 }
 
 /**
  * True when [file] is under none of [project]'s content roots, comparing paths as they appear without resolving
  * symlinks. A link inside a content root is therefore never outside the project here, even when it points outside it,
- * so [isIssueFileInsideProject] still decides for that link.
+ * so [isRealPathInsideAny] still decides for that link.
  */
 internal fun isOutsideContentRoots(project: Project, file: VirtualFile): Boolean =
     runReadAction { ProjectRootManager.getInstance(project).contentRoots }.none { file.isWithin(it) }

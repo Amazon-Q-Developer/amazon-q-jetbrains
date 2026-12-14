@@ -46,10 +46,12 @@ import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.CodeWhisp
 import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.Description
 import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.Recommendation
 import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.SuggestedFix
-import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.isIssueFileInsideProject
+import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.isRealPathInsideAny
+import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.realContentRootPaths
 import software.aws.toolkits.jetbrains.services.codewhisperer.util.CodeWhispererConstants
 import software.aws.toolkits.jetbrains.settings.MeetQSettings
 import java.nio.file.Files
+import java.nio.file.Path
 import java.util.function.Function
 
 class BrowserConnectorTest : AmazonQTestBase() {
@@ -108,6 +110,30 @@ class BrowserConnectorTest : AmazonQTestBase() {
         )
 
         verify(mockCodeScanManager, never()).addOnDemandIssues(any(), any(), any())
+    }
+
+    @Test
+    fun `parseFindingsMessages does not resolve the content roots for a reply without issue files`() {
+        var rootLookups = 0
+        mockkStatic(::realContentRootPaths)
+        try {
+            every { realContentRootPaths(any()) } answers {
+                rootLookups++
+                emptyList()
+            }
+
+            browserConnector.parseFindingsMessages(
+                """
+                {
+                  "additionalMessages": []
+                }
+                """.trimIndent()
+            )
+        } finally {
+            unmockkStatic(::realContentRootPaths)
+        }
+
+        assertThat(rootLookups).isZero()
     }
 
     @Test
@@ -170,6 +196,7 @@ class BrowserConnectorTest : AmazonQTestBase() {
     fun `parseFindingsMessages should process valid findings and verify mappedFindings populated`() {
         val mockVirtualFile = mock<VirtualFile> {
             on { isDirectory } doReturn false
+            on { path } doReturn "/test/file.kt"
         }
         val mockDocument = mock<Document> {
             on { lineCount } doReturn 5
@@ -177,10 +204,12 @@ class BrowserConnectorTest : AmazonQTestBase() {
             on { getLineEndOffset(0) } doReturn 10
         }
 
-        // The light test project has no content root on disk, so stub the project check for the mocked file.
-        mockkStatic(::isIssueFileInsideProject)
+        // The light test project has no content root on disk, so stub its roots and the project check for the mocked file.
+        mockkStatic(::isRealPathInsideAny)
         try {
-            every { isIssueFileInsideProject(project, mockVirtualFile) } returns true
+            val roots = listOf(Path.of("/test"))
+            every { realContentRootPaths(project) } returns roots
+            every { isRealPathInsideAny("/test/file.kt", roots) } returns true
 
             mockStatic(LocalFileSystem::class.java).use { localFileSystemMock ->
                 localFileSystemMock.`when`<LocalFileSystem> { LocalFileSystem.getInstance() }.thenReturn(mockLocalFileSystem)
@@ -232,7 +261,7 @@ class BrowserConnectorTest : AmazonQTestBase() {
                 }
             }
         } finally {
-            unmockkStatic(::isIssueFileInsideProject)
+            unmockkStatic(::isRealPathInsideAny)
         }
     }
 
