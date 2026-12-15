@@ -19,8 +19,8 @@ import software.amazon.q.core.utils.hasPosixFilePermissions
 import software.amazon.q.core.utils.putNextEntry
 import software.amazon.q.core.utils.test.assertPosixPermissions
 import software.amazon.q.core.utils.writeText
+import software.amazon.q.jetbrains.utils.resolveZipEntryUnderRoot
 import software.amazon.q.jetbrains.utils.satisfiesKt
-import software.aws.toolkits.jetbrains.services.amazonq.lsp.util.resolveZipEntryUnderRoot
 import java.nio.file.FileSystems
 import java.nio.file.Files
 import java.nio.file.Path

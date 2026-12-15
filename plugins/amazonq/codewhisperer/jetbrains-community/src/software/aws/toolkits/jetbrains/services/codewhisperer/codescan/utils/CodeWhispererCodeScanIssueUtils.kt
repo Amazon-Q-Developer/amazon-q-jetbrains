@@ -33,18 +33,17 @@ import software.amazon.q.core.utils.info
 import software.amazon.q.core.utils.warn
 import software.amazon.q.jetbrains.ToolkitPlaces
 import software.amazon.q.jetbrains.utils.applyPatch
+import software.amazon.q.jetbrains.utils.browseIfWebUrl
 import software.amazon.q.jetbrains.utils.notifyError
 import software.amazon.q.jetbrains.utils.notifyWarn
 import software.amazon.q.jetbrains.utils.pluginAwareExecuteOnPooledThread
 import software.aws.toolkits.jetbrains.services.amazonq.lsp.model.aws.textDocument.InlineCompletionReference
 import software.aws.toolkits.jetbrains.services.amazonq.lsp.model.aws.textDocument.InlineCompletionReferencePosition
-import software.aws.toolkits.jetbrains.services.amazonq.lsp.util.browseIfWebUrl
 import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.CodeWhispererCodeScanHighlightingFilesPanel
 import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.CodeWhispererCodeScanIssue
 import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.CodeWhispererCodeScanManager
 import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.SuggestedFix
 import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.context.CodeScanIssueDetailsDisplayType
-import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.isIssueFileAllowed
 import software.aws.toolkits.jetbrains.services.codewhisperer.credentials.CodeWhispererClientAdaptor
 import software.aws.toolkits.jetbrains.services.codewhisperer.explorer.CodeWhispererExplorerActionManager
 import software.aws.toolkits.jetbrains.services.codewhisperer.language.CodeWhispererProgrammingLanguage
@@ -390,8 +389,8 @@ fun sendCodeRemediationTelemetryToServiceApi(
     }
 }
 
-/** Opens [url], a link in the details of a code issue, through [browseIfWebUrl] and returns its result. */
-internal fun browseIssueLink(url: URL?): Boolean = browseIfWebUrl(url?.toString())
+/** Opens [url], a link in the details of a code issue, through [browseIfWebUrl] with [project] and returns its result. */
+internal fun browseIssueLink(url: URL?, project: Project): Boolean = browseIfWebUrl(url?.toString(), project)
 
 fun applySuggestedFix(project: Project, issue: CodeWhispererCodeScanIssue) {
     // Patch only a file inside the project's content roots once "..", "." and symlinks are resolved,

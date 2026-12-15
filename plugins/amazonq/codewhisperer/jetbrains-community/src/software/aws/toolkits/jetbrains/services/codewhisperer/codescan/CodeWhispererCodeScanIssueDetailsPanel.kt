@@ -107,7 +107,7 @@ internal class CodeWhispererCodeScanIssueDetailsPanel(
                         }
                     }
                     else -> {
-                        browseIssueLink(he.url)
+                        browseIssueLink(he.url, project)
                     }
                 }
             }

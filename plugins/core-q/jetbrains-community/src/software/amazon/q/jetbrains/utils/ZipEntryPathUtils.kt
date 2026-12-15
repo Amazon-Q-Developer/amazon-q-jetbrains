@@ -1,7 +1,7 @@
 // Copyright 2026 Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-package software.aws.toolkits.jetbrains.services.amazonq.lsp.util
+package software.amazon.q.jetbrains.utils
 
 import java.nio.file.InvalidPathException
 import java.nio.file.Path
@@ -14,9 +14,10 @@ private const val MAX_REPORTED_ENTRY_NAME_LENGTH = 100
  * Returns [entryName] joined onto the absolute path of [destDir] and normalized. A leading '/', which is how a walked
  * top-level zip file system entry stringifies, stays under [destDir].
  *
- * @throws IllegalArgumentException when [entryName] is not a valid path on this platform (for example `/C:/x` on
- * Windows), or when the result is [destDir] itself or not under it. The message carries the first 100 characters of
- * [entryName] without ISO control characters, U+2028 and U+2029.
+ * @throws IllegalArgumentException when [entryName] joined onto [destDir] is not a valid path on this platform (a
+ * drive-letter name such as `C:/x` is valid on its own on Windows and invalid after the join), or when the result is
+ * [destDir] itself or not under it. The message carries the first 100 characters of [entryName] without ISO control
+ * characters, U+2028 and U+2029.
  */
 fun resolveZipEntryUnderRoot(destDir: Path, entryName: String): Path {
     val root = destDir.toAbsolutePath().normalize()

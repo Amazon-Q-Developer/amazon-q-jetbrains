@@ -34,10 +34,10 @@ import software.amazon.q.core.utils.getLogger
 import software.amazon.q.core.utils.info
 import software.amazon.q.core.utils.warn
 import software.amazon.q.jetbrains.core.coroutines.EDT
+import software.amazon.q.jetbrains.utils.browseIfWebUrl
 import software.aws.toolkits.jetbrains.services.amazonq.apps.AmazonQAppInitContext
 import software.aws.toolkits.jetbrains.services.amazonq.auth.AuthController
 import software.aws.toolkits.jetbrains.services.amazonq.auth.AuthNeededState
-import software.aws.toolkits.jetbrains.services.amazonq.lsp.util.browseIfWebUrl
 import software.aws.toolkits.jetbrains.services.amazonq.messages.MessagePublisher
 import software.aws.toolkits.jetbrains.services.amazonq.onboarding.OnboardingPageInteraction
 import software.aws.toolkits.jetbrains.services.amazonq.onboarding.OnboardingPageInteractionType
@@ -321,7 +321,7 @@ class ChatController private constructor(
     }
 
     private suspend fun processLinkClick(message: IncomingCwcMessage, link: String) {
-        browseIfWebUrl(link)
+        browseIfWebUrl(link, context.project)
         telemetryHelper.recordInteractWithMessage(message)
     }
 

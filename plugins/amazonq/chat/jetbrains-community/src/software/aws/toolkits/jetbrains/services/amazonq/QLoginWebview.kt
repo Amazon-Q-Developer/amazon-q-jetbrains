@@ -39,10 +39,10 @@ import software.amazon.q.jetbrains.core.webview.BrowserState
 import software.amazon.q.jetbrains.core.webview.LocalAssetJBCefRequestHandler
 import software.amazon.q.jetbrains.core.webview.LoginBrowser
 import software.amazon.q.jetbrains.isDeveloperMode
+import software.amazon.q.jetbrains.utils.browseIfWebUrl
 import software.amazon.q.jetbrains.utils.isQConnected
 import software.amazon.q.jetbrains.utils.isQExpired
 import software.amazon.q.jetbrains.utils.isQWebviewsAvailable
-import software.aws.toolkits.jetbrains.services.amazonq.lsp.util.browseIfWebUrl
 import software.aws.toolkits.jetbrains.services.amazonq.profile.QProfileSwitchIntent
 import software.aws.toolkits.jetbrains.services.amazonq.profile.QRegionProfile
 import software.aws.toolkits.jetbrains.services.amazonq.profile.QRegionProfileManager
@@ -254,7 +254,7 @@ class QWebviewBrowser(val project: Project, private val parentDisposable: Dispos
             }
 
             is BrowserMessage.OpenUrl -> {
-                browseIfWebUrl(message.externalLink)
+                browseIfWebUrl(message.externalLink, project)
             }
         }
     }

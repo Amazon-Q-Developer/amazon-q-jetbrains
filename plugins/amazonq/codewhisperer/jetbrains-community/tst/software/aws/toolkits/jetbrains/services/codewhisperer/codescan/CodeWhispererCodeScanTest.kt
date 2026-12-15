@@ -46,11 +46,15 @@ import software.amazon.q.jetbrains.utils.isInstanceOf
 import software.amazon.q.jetbrains.utils.isInstanceOfSatisfying
 import software.amazon.q.jetbrains.utils.rules.NotificationListenerRule
 import software.amazon.q.jetbrains.utils.rules.PythonCodeInsightTestFixtureRule
+import software.amazon.q.resources.AwsCoreBundle
 import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.sessionconfig.CodeScanSessionConfig
 import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.sessionconfig.Payload
 import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.sessionconfig.PayloadContext
 import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.utils.applySuggestedFix
 import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.utils.browseIssueLink
+import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.utils.isIssueFileInsideProject
+import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.utils.isRealPathInsideAny
+import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.utils.realContentRootPaths
 import software.aws.toolkits.jetbrains.services.codewhisperer.util.CodeWhispererConstants
 import software.aws.toolkits.jetbrains.services.codewhisperer.util.CodeWhispererConstants.TOTAL_MILLIS_IN_SECOND
 import software.aws.toolkits.jetbrains.services.codewhisperer.util.getTelemetryErrorMessage
@@ -65,6 +69,9 @@ import java.nio.file.Path
 import java.util.Base64
 import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.logging.Handler
+import java.util.logging.Level
+import java.util.logging.LogRecord
 import javax.swing.JEditorPane
 import javax.swing.event.HyperlinkEvent
 import kotlin.io.path.relativeTo
@@ -376,7 +383,35 @@ class CodeWhispererCodeScanTest : CodeWhispererCodeScanTestBase(PythonCodeInsigh
         val rootManager = mock<ProjectRootManager> { on { contentRoots } doReturn roots }
         val projectWithRoots = mock<Project> { on { getService(ProjectRootManager::class.java) } doReturn rootManager }
 
-        assertThat(realContentRootPaths(projectWithRoots)).containsExactly(realRoot.toRealPath(), linkTarget.toRealPath())
+        val warnings = warningsLoggedDuring(PATH_UTILS_LOGGER) {
+            assertThat(realContentRootPaths(projectWithRoots)).containsExactly(realRoot.toRealPath(), linkTarget.toRealPath())
+        }
+
+        assertThat(warnings).containsExactly("Could not resolve the real path of content root $missingRoot: NoSuchFileException")
+    }
+
+    @Test
+    fun `mapToCodeScanIssues resolves the content roots once and the real path of each issue file once`() {
+        val other = projectRule.fixture.addFileToProject("/other.py", "print('other')\n").virtualFile
+        val root = sessionConfigSpy.projectRoot.toNioPath()
+        val testPath = psifile.virtualFile.toNioPath().relativeTo(root).toString().replace('\\', '/')
+        val otherPath = other.toNioPath().relativeTo(root).toString().replace('\\', '/')
+        val recommendations = listOf(findingAt(testPath), findingAt(otherPath), findingAt(testPath), findingAt(otherPath), findingAt(testPath))
+
+        val (res, lookups) = countPathLookups { codeScanSessionSpy.mapToCodeScanIssues(recommendations, project, "jobId") }
+
+        assertThat(res).hasSize(5)
+        assertThat(lookups.rootLookups).isEqualTo(1)
+        assertThat(lookups.resolvedFilePaths).containsExactly(psifile.virtualFile.path, other.path)
+    }
+
+    @Test
+    fun `mapToCodeScanIssues does not resolve the content roots when the service returns no issues`() {
+        val (res, lookups) = countPathLookups { codeScanSessionSpy.mapToCodeScanIssues(listOf("[]"), project, "jobId") }
+
+        assertThat(res).isEmpty()
+        assertThat(lookups.rootLookups).isZero()
+        assertThat(lookups.resolvedFilePaths).isEmpty()
     }
 
     @Test
@@ -393,18 +428,21 @@ class CodeWhispererCodeScanTest : CodeWhispererCodeScanTestBase(PythonCodeInsigh
         }
 
         assertThat(opened).containsExactly("https://example.com/docs")
+        assertThat(notificationListener.notifications.map { it.content }).containsExactly(AwsCoreBundle.message("general.link_not_opened"))
     }
 
     @Test
     fun `browseIssueLink opens an https link and not a file link or a missing link`() {
         // The editor popup opens its links through browseIssueLink; the popup itself needs a shown editor.
         val opened = linksOpenedDuring {
-            assertThat(browseIssueLink(URL("file:///etc/hosts"))).isFalse()
-            assertThat(browseIssueLink(null)).isFalse()
-            assertThat(browseIssueLink(URL("https://example.com/docs"))).isTrue()
+            assertThat(browseIssueLink(URL("file:///etc/hosts"), project)).isFalse()
+            assertThat(browseIssueLink(null, project)).isFalse()
+            assertThat(browseIssueLink(URL("https://example.com/docs"), project)).isTrue()
         }
 
         assertThat(opened).containsExactly("https://example.com/docs")
+        // Only the file link shows a notification; a missing link has nothing to open.
+        assertThat(notificationListener.notifications.map { it.content }).containsExactly(AwsCoreBundle.message("general.link_not_opened"))
     }
 
     @Test
@@ -494,6 +532,52 @@ class CodeWhispererCodeScanTest : CodeWhispererCodeScanTestBase(PythonCodeInsigh
             unmockkStatic(BrowserUtil::class)
         }
         return opened
+    }
+
+    private class PathLookups {
+        var rootLookups = 0
+        val resolvedFilePaths = CopyOnWriteArrayList<String>()
+    }
+
+    // Counts the calls of realContentRootPaths and isRealPathInsideAny while both still run.
+    private fun <T> countPathLookups(block: () -> T): Pair<T, PathLookups> {
+        val lookups = PathLookups()
+        mockkStatic(::realContentRootPaths)
+        try {
+            every { realContentRootPaths(any()) } answers {
+                lookups.rootLookups++
+                callOriginal()
+            }
+            every { isRealPathInsideAny(any(), any()) } answers {
+                lookups.resolvedFilePaths += firstArg<String>()
+                callOriginal()
+            }
+            return block() to lookups
+        } finally {
+            unmockkStatic(::realContentRootPaths)
+        }
+    }
+
+    // Tests run with the JUL provider of SLF4J, so the WARN lines of [loggerName] reach this JUL logger.
+    private fun warningsLoggedDuring(loggerName: String, block: () -> Unit): List<String> {
+        val records = CopyOnWriteArrayList<LogRecord>()
+        val handler = object : Handler() {
+            override fun publish(record: LogRecord) {
+                records += record
+            }
+
+            override fun flush() {}
+
+            override fun close() {}
+        }
+        val logger = java.util.logging.Logger.getLogger(loggerName)
+        logger.addHandler(handler)
+        try {
+            block()
+        } finally {
+            logger.removeHandler(handler)
+        }
+        return records.filter { it.level == Level.WARNING }.map { it.message }
     }
 
     private fun findingAt(filePath: String) = """
@@ -704,5 +788,6 @@ class CodeWhispererCodeScanTest : CodeWhispererCodeScanTestBase(PythonCodeInsigh
 
     companion object {
         const val TIMEOUT = 10L * TOTAL_MILLIS_IN_SECOND
+        private const val PATH_UTILS_LOGGER = "software.aws.toolkits.jetbrains.services.codewhisperer.codescan.utils.CodeScanProjectPathUtils"
     }
 }

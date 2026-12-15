@@ -20,7 +20,7 @@ import software.amazon.q.core.utils.info
 import software.amazon.q.core.utils.putNextEntry
 import software.amazon.q.core.utils.warn
 import software.amazon.q.jetbrains.core.coroutines.getCoroutineBgContext
-import software.aws.toolkits.jetbrains.services.amazonq.lsp.util.resolveZipEntryUnderRoot
+import software.amazon.q.jetbrains.utils.resolveZipEntryUnderRoot
 import software.aws.toolkits.jetbrains.services.codemodernizer.CodeModernizerManager.Companion.LOG
 import software.aws.toolkits.jetbrains.services.codemodernizer.constants.HIL_ARTIFACT_DIR_NAME
 import software.aws.toolkits.jetbrains.services.codemodernizer.constants.HIL_ARTIFACT_POMFOLDER_DIR_NAME
@@ -148,9 +148,8 @@ fun parseBuildFile(buildFile: VirtualFile?): String? {
 /**
  * Unzips a zip into a dir. Returns the true when successfully unzips the file pointed to by [zipFilePath] to [destDir]
  *
- * @throws IllegalArgumentException if the name that unzipFile writes for an extracted file entry is not a valid path,
- * or resolves to [destDir] itself or outside it. All of those names are checked before any file is written, so
- * nothing is extracted in that case.
+ * @throws IllegalArgumentException when [resolveZipEntryUnderRoot] rejects the name that unzipFile writes for an
+ * extracted file entry. All of those names are checked before any file is written, so nothing is extracted in that case.
  */
 fun unzipFile(zipFilePath: Path, destDir: Path, isSqlMetadata: Boolean = false, extractOnlySources: Boolean = false): Boolean {
     if (!zipFilePath.exists()) return false

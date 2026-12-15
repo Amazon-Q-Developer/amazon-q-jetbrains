@@ -39,6 +39,7 @@ import software.amazon.q.core.utils.error
 import software.amazon.q.core.utils.getLogger
 import software.amazon.q.core.utils.info
 import software.amazon.q.core.utils.warn
+import software.amazon.q.jetbrains.utils.browseIfWebUrl
 import software.aws.toolkits.jetbrains.services.amazonq.GetAmazonQLogsAction
 import software.aws.toolkits.jetbrains.services.amazonq.apps.AppConnection
 import software.aws.toolkits.jetbrains.services.amazonq.commands.MessageSerializer
@@ -104,7 +105,6 @@ import software.aws.toolkits.jetbrains.services.amazonq.lsp.model.aws.chat.StopR
 import software.aws.toolkits.jetbrains.services.amazonq.lsp.model.aws.chat.TELEMETRY_EVENT
 import software.aws.toolkits.jetbrains.services.amazonq.lsp.util.LspEditorUtil
 import software.aws.toolkits.jetbrains.services.amazonq.lsp.util.LspEditorUtil.toUriString
-import software.aws.toolkits.jetbrains.services.amazonq.lsp.util.browseIfWebUrl
 import software.aws.toolkits.jetbrains.services.amazonq.util.command
 import software.aws.toolkits.jetbrains.services.amazonq.util.tabType
 import software.aws.toolkits.jetbrains.services.amazonq.webview.theme.AmazonQTheme
@@ -113,8 +113,8 @@ import software.aws.toolkits.jetbrains.services.amazonqCodeScan.auth.isCodeScanA
 import software.aws.toolkits.jetbrains.services.codemodernizer.utils.isCodeTransformAvailable
 import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.CodeWhispererCodeScanIssue
 import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.CodeWhispererCodeScanManager
-import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.OutsideProjectIssueCounter
-import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.realContentRootPaths
+import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.utils.OutsideProjectIssueCounter
+import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.utils.realContentRootPaths
 import software.aws.toolkits.jetbrains.services.codewhisperer.customization.CodeWhispererModelConfigurator
 import software.aws.toolkits.jetbrains.services.codewhisperer.settings.CodeWhispererConfigurable
 import software.aws.toolkits.jetbrains.services.codewhisperer.util.CodeWhispererConstants
@@ -207,7 +207,7 @@ class BrowserConnector(
 
                     // some weird issue preventing deserialization from working
                     "open-user-guide" -> {
-                        browseIfWebUrl(node.get("userGuideLink")?.asText())
+                        browseIfWebUrl(node.get("userGuideLink")?.asText(), project)
                     }
                     "send-telemetry" -> {
                         val source = node.get("source")
@@ -442,7 +442,7 @@ class BrowserConnector(
             }
 
             CHAT_LINK_CLICK -> {
-                browseIfWebUrl(node.get("params")?.get("link")?.asText())
+                browseIfWebUrl(node.get("params")?.get("link")?.asText(), project)
             }
 
             CHAT_INFO_LINK_CLICK -> {

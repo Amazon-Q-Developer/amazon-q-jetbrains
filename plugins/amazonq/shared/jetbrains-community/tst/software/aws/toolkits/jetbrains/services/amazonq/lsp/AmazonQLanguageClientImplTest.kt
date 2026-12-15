@@ -42,7 +42,7 @@ import org.eclipse.lsp4j.ShowMessageRequestParams
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.extension.ExtendWith
 import org.junit.jupiter.params.ParameterizedTest
-import org.junit.jupiter.params.provider.ValueSource
+import org.junit.jupiter.params.provider.CsvSource
 import software.amazon.awssdk.services.toolkittelemetry.model.MetricUnit
 import software.amazon.q.core.telemetry.DefaultMetricEvent
 import software.amazon.q.core.telemetry.MetricEvent
@@ -61,6 +61,10 @@ import software.aws.toolkits.jetbrains.services.codewhisperer.customization.Code
 import software.aws.toolkits.jetbrains.services.codewhisperer.customization.CodeWhispererModelConfigurator
 import software.aws.toolkits.jetbrains.settings.CodeWhispererSettings
 import java.util.Base64
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.logging.Handler
+import java.util.logging.Level
+import java.util.logging.LogRecord
 import kotlin.random.Random
 import kotlin.random.nextInt
 
@@ -567,22 +571,61 @@ class AmazonQLanguageClientImplTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = ["file:///etc/hosts", "myapp://open?item=1"])
-    fun `showDocument does not open an external uri that is not a web url`(uri: String) {
+    @CsvSource("file:///etc/hosts, file", "myapp://open?item=1, myapp", "docs/page.html, none")
+    fun `showDocument does not open an external uri that is not a web url and logs only its scheme`(uri: String, scheme: String) {
         mockkStatic(BrowserUtil::class)
         try {
             every { BrowserUtil.open(any()) } just Runs
 
-            val result = sut.showDocument(externalDocument(uri))
+            val warnings = warningsLoggedDuring {
+                val result = sut.showDocument(externalDocument(uri))
+                assertThat(result).isCompletedWithValueMatching { !it.isSuccess }
+            }
 
-            assertThat(result).isCompletedWithValueMatching { !it.isSuccess }
             verify(exactly = 0) { BrowserUtil.open(any()) }
+            assertThat(warnings).containsExactly("Did not open an external document that is not a web URL, URI scheme: $scheme")
+        } finally {
+            unmockkStatic(BrowserUtil::class)
+        }
+    }
+
+    @Test
+    fun `showDocument logs nothing when it opens an external https uri`() {
+        mockkStatic(BrowserUtil::class)
+        try {
+            every { BrowserUtil.open(any()) } just Runs
+
+            val warnings = warningsLoggedDuring { sut.showDocument(externalDocument("https://example.com/docs")) }
+
+            assertThat(warnings).isEmpty()
         } finally {
             unmockkStatic(BrowserUtil::class)
         }
     }
 
     private fun externalDocument(uri: String) = ShowDocumentParams(uri).apply { external = true }
+
+    // Tests run with the JUL provider of SLF4J, so the WARN lines of AmazonQLanguageClientImpl reach this JUL logger.
+    private fun warningsLoggedDuring(block: () -> Unit): List<String> {
+        val records = CopyOnWriteArrayList<LogRecord>()
+        val handler = object : Handler() {
+            override fun publish(record: LogRecord) {
+                records += record
+            }
+
+            override fun flush() {}
+
+            override fun close() {}
+        }
+        val logger = java.util.logging.Logger.getLogger(AmazonQLanguageClientImpl::class.java.name)
+        logger.addHandler(handler)
+        try {
+            block()
+        } finally {
+            logger.removeHandler(handler)
+        }
+        return records.filter { it.level == Level.WARNING }.map { it.message }
+    }
 
     private fun configurationParams(vararg attributes: String) = ConfigurationParams(
         attributes.map {

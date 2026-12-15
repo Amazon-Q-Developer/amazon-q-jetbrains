@@ -138,7 +138,7 @@ class CodeWhispererCodeScanEditorMouseMotionListener(private val project: Projec
                             }
                         }
                         else -> {
-                            browseIssueLink(he.url)
+                            browseIssueLink(he.url, project)
                         }
                     }
                     hidePopup()

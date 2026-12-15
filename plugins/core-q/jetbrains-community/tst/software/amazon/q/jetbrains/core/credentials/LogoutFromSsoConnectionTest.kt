@@ -85,7 +85,7 @@ class LogoutFromSsoConnectionTest {
         var callbackCount = 0
 
         withConnection(tokenSupplier = { token }) { connection ->
-            logoutFromSsoConnection(connection, { callbackCount++ }, { accessToken, region -> logoutCalls.add(accessToken to region) }, directExecutor)
+            logoutFromSsoConnectionWith(connection, { callbackCount++ }, { accessToken, region -> logoutCalls.add(accessToken to region) }, directExecutor)
 
             assertThat(logoutCalls).containsExactly(token.accessToken to "us-east-1")
             assertConnectionDeleted(connection)
@@ -98,7 +98,7 @@ class LogoutFromSsoConnectionTest {
         var callbackCount = 0
 
         withConnection(tokenSupplier = { token }) { connection ->
-            logoutFromSsoConnection(connection, { callbackCount++ }, { _, _ -> throw IllegalStateException("logout failed") }, directExecutor)
+            logoutFromSsoConnectionWith(connection, { callbackCount++ }, { _, _ -> throw IllegalStateException("logout failed") }, directExecutor)
 
             assertConnectionDeleted(connection)
             assertThat(callbackCount).isEqualTo(1)
@@ -111,7 +111,7 @@ class LogoutFromSsoConnectionTest {
         var callbackCount = 0
 
         withConnection(tokenSupplier = { null }) { connection ->
-            logoutFromSsoConnection(connection, { callbackCount++ }, { accessToken, region -> logoutCalls.add(accessToken to region) }, directExecutor)
+            logoutFromSsoConnectionWith(connection, { callbackCount++ }, { accessToken, region -> logoutCalls.add(accessToken to region) }, directExecutor)
 
             assertThat(logoutCalls).isEmpty()
             assertConnectionDeleted(connection)
@@ -125,7 +125,7 @@ class LogoutFromSsoConnectionTest {
         var callbackCount = 0
 
         withConnection(tokenSupplier = { throw IllegalStateException("token cache unreadable") }) { connection ->
-            logoutFromSsoConnection(connection, { callbackCount++ }, { accessToken, region -> logoutCalls.add(accessToken to region) }, directExecutor)
+            logoutFromSsoConnectionWith(connection, { callbackCount++ }, { accessToken, region -> logoutCalls.add(accessToken to region) }, directExecutor)
 
             assertThat(logoutCalls).isEmpty()
             assertConnectionDeleted(connection)
@@ -148,7 +148,7 @@ class LogoutFromSsoConnectionTest {
         var callbackCount = 0
 
         withConnection(tokenSupplier = { token }) { connection ->
-            logoutFromSsoConnection(connection, { callbackCount++ }, { _, _ -> }, { throw RejectedExecutionException() })
+            logoutFromSsoConnectionWith(connection, { callbackCount++ }, { _, _ -> }, { throw RejectedExecutionException() })
 
             assertConnectionDeleted(connection)
             assertThat(callbackCount).isEqualTo(1)
@@ -161,7 +161,7 @@ class LogoutFromSsoConnectionTest {
         var callbackCount = 0
 
         withConnection(tokenSupplier = { token }, supportsLogout = false) { connection ->
-            logoutFromSsoConnection(connection, { callbackCount++ }, { accessToken, region -> logoutCalls.add(accessToken to region) }, directExecutor)
+            logoutFromSsoConnectionWith(connection, { callbackCount++ }, { accessToken, region -> logoutCalls.add(accessToken to region) }, directExecutor)
 
             assertThat(logoutCalls).isEmpty()
             assertConnectionDeleted(connection)
@@ -175,7 +175,7 @@ class LogoutFromSsoConnectionTest {
 
         withConnection(tokenSupplier = { throw cancellation }) { connection ->
             assertThatThrownBy {
-                logoutFromSsoConnection(connection, { callbackCount++ }, { _, _ -> }, { submittedTasks.add(it) })
+                logoutFromSsoConnectionWith(connection, { callbackCount++ }, { _, _ -> }, { submittedTasks.add(it) })
             }.isSameAs(cancellation)
 
             assertConnectionDeleted(connection)

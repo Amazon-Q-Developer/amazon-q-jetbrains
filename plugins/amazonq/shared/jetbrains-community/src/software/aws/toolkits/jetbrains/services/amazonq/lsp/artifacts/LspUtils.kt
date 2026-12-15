@@ -12,7 +12,7 @@ import software.amazon.q.core.utils.ZIP_PROPERTY_POSIX
 import software.amazon.q.core.utils.createParentDirectories
 import software.amazon.q.core.utils.exists
 import software.amazon.q.core.utils.hasPosixFilePermissions
-import software.aws.toolkits.jetbrains.services.amazonq.lsp.util.resolveZipEntryUnderRoot
+import software.amazon.q.jetbrains.utils.resolveZipEntryUnderRoot
 import java.io.FileNotFoundException
 import java.net.URI
 import java.nio.file.FileSystems

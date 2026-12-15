@@ -19,6 +19,8 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import software.amazon.awssdk.services.codewhispererruntime.model.ChatInteractWithMessageEvent
+import software.amazon.q.jetbrains.utils.rules.NotificationListenerRule
+import software.amazon.q.resources.AwsCoreBundle
 import software.aws.toolkits.jetbrains.services.amazonq.apps.AmazonQAppInitContext
 import software.aws.toolkits.jetbrains.services.codewhisperer.credentials.CodeWhispererClientAdaptor
 import software.aws.toolkits.jetbrains.services.cwc.messages.IncomingCwcMessage
@@ -32,6 +34,10 @@ class ChatControllerTest {
     @Rule
     @JvmField
     val disposableRule = DisposableRule()
+
+    @Rule
+    @JvmField
+    val notificationListener = NotificationListenerRule(projectRule, disposableRule.disposable)
 
     private val openedLinks = mutableListOf<String>()
     private val clientAdaptor = mockk<CodeWhispererClientAdaptor>(relaxed = true)
@@ -58,14 +64,16 @@ class ChatControllerTest {
         runBlocking { controller.processLinkClick(linkClicked("https://example.com/docs")) }
 
         assertThat(openedLinks).containsExactly("https://example.com/docs")
+        assertThat(notificationListener.notifications).isEmpty()
         verify(exactly = 1) { clientAdaptor.sendChatInteractWithMessageTelemetry(any<ChatInteractWithMessageEvent>()) }
     }
 
     @Test
-    fun `link click does not open a file link and still records the interaction`() {
+    fun `link click does not open a file link, tells the user and still records the interaction`() {
         runBlocking { controller.processLinkClick(linkClicked("file:///etc/hosts")) }
 
         assertThat(openedLinks).isEmpty()
+        assertThat(notificationListener.notifications.map { it.content }).containsExactly(AwsCoreBundle.message("general.link_not_opened"))
         verify(exactly = 1) { clientAdaptor.sendChatInteractWithMessageTelemetry(any<ChatInteractWithMessageEvent>()) }
     }
 

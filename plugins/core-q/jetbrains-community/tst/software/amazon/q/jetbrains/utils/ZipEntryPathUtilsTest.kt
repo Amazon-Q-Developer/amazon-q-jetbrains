@@ -1,7 +1,7 @@
 // Copyright 2026 Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-package software.aws.toolkits.jetbrains.services.amazonq.lsp.util
+package software.amazon.q.jetbrains.utils
 
 import com.intellij.openapi.util.SystemInfo
 import org.assertj.core.api.Assertions.assertThat
@@ -14,7 +14,7 @@ import org.junit.jupiter.params.provider.ValueSource
 import java.nio.file.Path
 import java.nio.file.Paths
 
-class ZipEntryPathUtilTest {
+class ZipEntryPathUtilsTest {
     @TempDir
     lateinit var tempDir: Path
 

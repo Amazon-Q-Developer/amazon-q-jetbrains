@@ -11,15 +11,12 @@ import com.intellij.openapi.application.runInEdt
 import com.intellij.openapi.application.runReadAction
 import com.intellij.openapi.fileEditor.FileDocumentManager
 import com.intellij.openapi.project.Project
-import com.intellij.openapi.roots.ProjectRootManager
 import com.intellij.openapi.vfs.LocalFileSystem
-import com.intellij.openapi.vfs.VirtualFile
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.time.withTimeout
 import kotlinx.coroutines.withContext
-import org.slf4j.Logger
 import software.amazon.awssdk.services.codewhispererruntime.model.ArtifactType
 import software.amazon.awssdk.services.codewhispererruntime.model.CodeAnalysisFindingsSchema
 import software.amazon.awssdk.services.codewhispererruntime.model.CodeAnalysisStatus
@@ -37,11 +34,14 @@ import software.amazon.q.core.utils.debug
 import software.amazon.q.core.utils.error
 import software.amazon.q.core.utils.getLogger
 import software.amazon.q.core.utils.info
-import software.amazon.q.core.utils.warn
 import software.amazon.q.jetbrains.utils.assertIsNonDispatchThread
 import software.aws.toolkits.jetbrains.services.amazonq.profile.QRegionProfileManager
 import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.sessionconfig.CodeScanSessionConfig
 import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.sessionconfig.PayloadContext
+import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.utils.OutsideProjectIssueCounter
+import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.utils.isOutsideContentRoots
+import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.utils.realContentRootPaths
+import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.utils.resolveScanFindingFile
 import software.aws.toolkits.jetbrains.services.codewhisperer.credentials.CodeWhispererClientAdaptor
 import software.aws.toolkits.jetbrains.services.codewhisperer.explorer.CodeWhispererExplorerActionManager
 import software.aws.toolkits.jetbrains.services.codewhisperer.model.CodeScanResponseContext
@@ -57,10 +57,8 @@ import software.aws.toolkits.jetbrains.services.codewhisperer.util.CodeWhisperer
 import software.aws.toolkits.jetbrains.services.codewhisperer.util.CodeWhispererUtil.notifyErrorCodeWhispererUsageLimit
 import software.aws.toolkits.jetbrains.services.codewhisperer.util.CodeWhispererZipUploadManager
 import software.aws.toolkits.jetbrains.services.codewhisperer.util.getTelemetryErrorMessage
-import software.aws.toolkits.jetbrains.services.codewhisperer.util.isWithin
 import software.aws.toolkits.resources.message
 import software.aws.toolkits.telemetry.CodewhispererLanguage
-import java.nio.file.Path
 import java.time.Duration
 import java.time.Instant
 import java.util.UUID
@@ -328,7 +326,9 @@ class CodeWhispererCodeScanSession(val sessionContext: CodeScanSessionContext) {
         val reviewedFileOutsideProject = sessionContext.sessionConfig.getSelectedFile()
             ?.takeIf { sessionContext.codeAnalysisScope == CodeWhispererConstants.CodeAnalysisScope.FILE }
             ?.takeIf { isOutsideContentRoots(sessionContext.project, it) }
-        val outsideProjectIssues = OutsideProjectIssueCounter(realContentRootPaths(sessionContext.project))
+        val outsideProjectIssues = OutsideProjectIssueCounter(
+            if (scanRecommendations.isEmpty()) emptyList() else realContentRootPaths(sessionContext.project)
+        )
         val issues = scanRecommendations.mapNotNull { recommendation ->
             val file = try {
                 val findingPath = resolveScanFindingFile(projectRootPath, sessionContext.project.name, recommendation.filePath)
@@ -409,103 +409,6 @@ class CodeWhispererCodeScanSession(val sessionContext: CodeScanSessionContext) {
         const val SERVER_SIDE_ENCRYPTION_CONTEXT = "x-amz-server-side-encryption-context"
     }
 }
-
-/**
- * Drops [filePath] up to and including the first occurrence of [projectName] (or keeps all of it when it has none),
- * joins the rest onto the absolute path of [projectRootPath] and normalizes it. Returns that path when it is strictly
- * inside [projectRootPath], otherwise null. Throws [java.nio.file.InvalidPathException] when [projectRootPath] or the
- * joined path is not a valid path on this platform. Symlinks are not resolved here; [isRealPathInsideAny] checks real paths.
- */
-internal fun resolveScanFindingFile(projectRootPath: String, projectName: String, filePath: String): Path? {
-    val root = Path.of(projectRootPath).toAbsolutePath().normalize()
-    val resolved = Path.of(root.toString(), filePath.substringAfter(projectName)).toAbsolutePath().normalize()
-    return if (resolved != root && resolved.startsWith(root)) resolved else null
-}
-
-/**
- * Real paths of [project]'s content roots. One read action reads the roots, and each root's real path is resolved
- * after that read action. A root whose real path cannot be resolved is left out.
- */
-fun realContentRootPaths(project: Project): List<Path> {
-    val contentRoots = runReadAction { ProjectRootManager.getInstance(project).contentRoots }
-    return contentRoots.mapNotNull { root ->
-        try {
-            Path.of(root.path).toRealPath()
-        } catch (e: Exception) {
-            null
-        }
-    }
-}
-
-/**
- * True when the real path of [candidatePath] (symlinks and "." / ".." resolved) is strictly inside one of [realRoots],
- * which are expected to be real paths already, as [realContentRootPaths] returns them. A path that does not exist or
- * cannot be resolved returns false.
- */
-fun isRealPathInsideAny(candidatePath: String, realRoots: List<Path>): Boolean {
-    val candidate = try {
-        Path.of(candidatePath).toRealPath()
-    } catch (e: Exception) {
-        return false
-    }
-    return realRoots.any { root -> candidate != root && candidate.startsWith(root) }
-}
-
-/**
- * True when the real path of [file] (symlinks and "." / ".." resolved) is strictly inside the real path of one of
- * [project]'s content roots. Real paths are compared, so the result does not depend on whether the project or the
- * file is reached through a symlinked folder. Used through [isIssueFileAllowed] for applySuggestedFix,
- * ignoreSingleIssue and the code-fix zip.
- */
-fun isIssueFileInsideProject(project: Project, file: VirtualFile): Boolean =
-    isRealPathInsideAny(file.path, realContentRootPaths(project))
-
-/**
- * Checks issue files against [realRoots] with [isRealPathInsideAny] and counts the code review issues that are not
- * shown because their file is outside the project.
- */
-class OutsideProjectIssueCounter(private val realRoots: List<Path>) {
-    /** Issues counted by [isInsideRoots] and [add]. */
-    var count: Int = 0
-        private set
-
-    /** Returns [isRealPathInsideAny] for [file]. When that is false, adds [issueCount] to [count]. */
-    fun isInsideRoots(file: VirtualFile, issueCount: Int = 1): Boolean =
-        isRealPathInsideAny(file.path, realRoots).also { isInside ->
-            if (!isInside) {
-                count += issueCount
-            }
-        }
-
-    /** Adds [issueCount] to [count], for issues dropped before their file is checked. */
-    fun add(issueCount: Int = 1) {
-        count += issueCount
-    }
-
-    /** Logs [count] in one WARN line when it is above zero. The line has no path or file name. */
-    fun warnIfAny(log: Logger) {
-        if (count > 0) {
-            log.warn { "Code review issues not shown because their file is outside the project: $count" }
-        }
-    }
-}
-
-/**
- * True when [file] is under none of [project]'s content roots, comparing paths as they appear without resolving
- * symlinks. A link inside a content root is therefore never outside the project here, even when it points outside it,
- * so [isRealPathInsideAny] still decides for that link.
- */
-internal fun isOutsideContentRoots(project: Project, file: VirtualFile): Boolean =
-    runReadAction { ProjectRootManager.getInstance(project).contentRoots }.none { file.isWithin(it) }
-
-/**
- * True when a code-scan action may read or change [issue]'s file: the file is inside [project] (see
- * [isIssueFileInsideProject]), or it is the file the user chose for a file review outside the project
- * ([CodeWhispererCodeScanIssue.isReviewedFileOutsideProject]). Used by applySuggestedFix, ignoreSingleIssue and the
- * code-fix zip.
- */
-internal fun isIssueFileAllowed(project: Project, issue: CodeWhispererCodeScanIssue): Boolean =
-    issue.isReviewedFileOutsideProject || isIssueFileInsideProject(project, issue.file)
 
 sealed class CodeScanResponse {
     abstract val responseContext: CodeScanResponseContext

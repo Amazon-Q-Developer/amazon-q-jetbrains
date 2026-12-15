@@ -46,8 +46,8 @@ import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.CodeWhisp
 import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.Description
 import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.Recommendation
 import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.SuggestedFix
-import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.isRealPathInsideAny
-import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.realContentRootPaths
+import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.utils.isRealPathInsideAny
+import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.utils.realContentRootPaths
 import software.aws.toolkits.jetbrains.services.codewhisperer.util.CodeWhispererConstants
 import software.aws.toolkits.jetbrains.settings.MeetQSettings
 import java.nio.file.Files
@@ -134,6 +134,35 @@ class BrowserConnectorTest : AmazonQTestBase() {
         }
 
         assertThat(rootLookups).isZero()
+    }
+
+    @Test
+    fun `parseFindingsMessages does not resolve the content roots when every entry of the reply lists no issue file`() {
+        val reply = """
+            {
+              "additionalMessages": [
+                { "messageId": "first_codeReviewFindings", "body": "[]" },
+                { "messageId": "second_displayFindings", "body": "[]" }
+              ]
+            }
+        """.trimIndent()
+        // The reply has entries, so only the check on their issue files can skip the content roots.
+        assertThat(browserConnector.deserializeFindings(reply).map { it.body }).containsExactly(emptyList(), emptyList())
+        var rootLookups = 0
+        mockkStatic(::realContentRootPaths)
+        try {
+            every { realContentRootPaths(any()) } answers {
+                rootLookups++
+                emptyList()
+            }
+
+            browserConnector.parseFindingsMessages(reply)
+        } finally {
+            unmockkStatic(::realContentRootPaths)
+        }
+
+        assertThat(rootLookups).isZero()
+        verify(mockCodeScanManager, never()).addOnDemandIssues(any(), any(), any())
     }
 
     @Test
@@ -224,7 +253,7 @@ class BrowserConnectorTest : AmazonQTestBase() {
                         startLine = 1, endLine = 1, comment = "Test comment", title = "Test Issue",
                         description = Description("Test description", "Test text"), detectorId = "test-detector",
                         detectorName = "Test Detector", findingId = "test-finding-id", ruleId = "test-rule",
-                        relatedVulnerabilities = listOf("CVE-2023-1234"), severity = "HIGH",
+                        relatedVulnerabilities = listOf("related-id-1"), severity = "HIGH",
                         recommendation = Recommendation("Fix this", "https://example.com"),
                         suggestedFixes = listOf(SuggestedFix("Fix code", "Fixed code")),
                         scanJobId = "test-job-id", language = "kotlin", autoDetected = false,

@@ -1,9 +1,12 @@
 // Copyright 2026 Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-package software.aws.toolkits.jetbrains.services.codewhisperer.codescan
+package software.aws.toolkits.jetbrains.services.codewhisperer.codescan.utils
 
 import com.intellij.openapi.vfs.VirtualFile
+import io.mockk.every
+import io.mockk.mockkStatic
+import io.mockk.unmockkStatic
 import org.assertj.core.api.Assertions.assertThat
 import org.junit.Assume
 import org.junit.Rule
@@ -20,7 +23,7 @@ import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.io.path.Path
 
-class CodeScanFindingPathTest {
+class CodeScanProjectPathUtilsTest {
     @Rule
     @JvmField
     val projectRoot = TemporaryFolder()
@@ -207,6 +210,32 @@ class CodeScanFindingPathTest {
     }
 
     @Test
+    fun `OutsideProjectIssueCounter resolves the real path of each file path once and counts every dropped issue`() {
+        val proj = projectRoot.newFolder("project").toPath()
+        val inside = proj.resolve("App.kt").also { Files.writeString(it, "x") }
+        val outside = projectRoot.newFolder("outside").toPath().resolve("file.txt").also { Files.writeString(it, "x") }
+        val counter = OutsideProjectIssueCounter(listOf(proj.toRealPath()))
+        val resolvedPaths = mutableListOf<String>()
+
+        mockkStatic(::isRealPathInsideAny)
+        try {
+            every { isRealPathInsideAny(any(), any()) } answers {
+                resolvedPaths += firstArg<String>()
+                callOriginal()
+            }
+            // A new VirtualFile each time: the result is kept per path, not per VirtualFile object.
+            repeat(3) { assertThat(counter.isInsideRoots(virtualFileAt(inside))).isTrue() }
+            assertThat(counter.isInsideRoots(virtualFileAt(outside))).isFalse()
+            assertThat(counter.isInsideRoots(virtualFileAt(outside), issueCount = 2)).isFalse()
+        } finally {
+            unmockkStatic(::isRealPathInsideAny)
+        }
+
+        assertThat(resolvedPaths).containsExactly(inside.toString(), outside.toString())
+        assertThat(counter.count).isEqualTo(3)
+    }
+
+    @Test
     fun `OutsideProjectIssueCounter counts issues added before their file is checked`() {
         val counter = OutsideProjectIssueCounter(emptyList())
 
@@ -231,6 +260,19 @@ class CodeScanFindingPathTest {
         verify(log).warn(eq("Code review issues not shown because their file is outside the project: 2"), isNull<Throwable>())
     }
 
+    // The verification names the eager Logger.warn overload that the lazy warn extension calls.
+    @Suppress("LazyLog")
+    @Test
+    fun `OutsideProjectIssueCounter names the unresolved content roots as the reason when there are no roots`() {
+        val counter = OutsideProjectIssueCounter(emptyList())
+        counter.add(issueCount = 2)
+        val log = mock<Logger> { on { isWarnEnabled } doReturn true }
+
+        counter.warnIfAny(log)
+
+        verify(log).warn(eq("Code review issues not shown because no content root of the project could be resolved: 2"), isNull<Throwable>())
+    }
+
     @Test
     fun `OutsideProjectIssueCounter logs nothing when no issue was dropped`() {
         val proj = projectRoot.newFolder("project").toPath()
@@ -238,10 +280,12 @@ class CodeScanFindingPathTest {
         val counter = OutsideProjectIssueCounter(listOf(proj.toRealPath()))
         counter.isInsideRoots(virtualFileAt(inside))
         val log = mock<Logger> { on { isWarnEnabled } doReturn true }
+        val logWithoutRoots = mock<Logger> { on { isWarnEnabled } doReturn true }
 
         counter.warnIfAny(log)
+        OutsideProjectIssueCounter(emptyList()).warnIfAny(logWithoutRoots)
 
-        verifyNoInteractions(log)
+        verifyNoInteractions(log, logWithoutRoots)
     }
 
     private fun virtualFileAt(nioPath: Path): VirtualFile = mock { on { path } doReturn nioPath.toString() }

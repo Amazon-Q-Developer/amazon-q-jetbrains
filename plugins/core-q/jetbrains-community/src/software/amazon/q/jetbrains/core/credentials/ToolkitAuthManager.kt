@@ -215,16 +215,17 @@ fun loginSso(
 
 @Suppress("UnusedParameter")
 fun logoutFromSsoConnection(project: Project?, connection: AwsBearerTokenConnection, callback: () -> Unit = {}) {
-    logoutFromSsoConnection(connection, callback, ::logoutFromSsoPortal) { ApplicationManager.getApplication().executeOnPooledThread(it) }
+    logoutFromSsoConnectionWith(connection, callback, ::logoutFromSsoPortal) { ApplicationManager.getApplication().executeOnPooledThread(it) }
 }
 
 /**
+ * [logoutFromSsoConnection] with the portal logout call and its executor passed in.
  * Submits [portalLogout] to [executor] when the connection's token provider supports logout and holds a token,
  * then deletes the connection and invokes [callback] regardless of the result of that call.
  * A cancellation before or while [portalLogout] is submitted still deletes the connection and invokes [callback], then propagates.
  */
 @VisibleForTesting
-fun logoutFromSsoConnection(
+fun logoutFromSsoConnectionWith(
     connection: AwsBearerTokenConnection,
     callback: () -> Unit,
     portalLogout: (accessToken: String, region: String) -> Unit,

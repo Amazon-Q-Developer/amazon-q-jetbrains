@@ -10,8 +10,8 @@ import com.intellij.openapi.project.Project
 import com.intellij.ui.components.ActionLink
 import software.amazon.q.jetbrains.core.credentials.ToolkitConnection
 import software.amazon.q.jetbrains.core.credentials.ToolkitConnectionManagerListener
+import software.amazon.q.jetbrains.utils.browseIfWebUrl
 import software.aws.toolkits.jetbrains.services.amazonq.lsp.model.aws.textDocument.InlineCompletionReference
-import software.aws.toolkits.jetbrains.services.amazonq.lsp.util.browseIfWebUrl
 import software.aws.toolkits.jetbrains.services.codewhisperer.credentials.CodeWhispererLoginType
 import software.aws.toolkits.jetbrains.services.codewhisperer.explorer.CodeWhispererExplorerActionManager
 import software.aws.toolkits.jetbrains.services.codewhisperer.layout.CodeWhispererLayoutConfig.addHorizontalGlue
@@ -98,7 +98,7 @@ class CodeWhispererCodeReferenceComponents(private val project: Project) {
     }.asCodeReferencePanelFont()
 
     private fun repoNameLink(repo: String, url: String) = ActionLink(repo) {
-        browseIfWebUrl(url)
+        browseIfWebUrl(url, project)
     }.asCodeReferencePanelFont()
 
     private fun acceptRecommendationSuffixText(path: String?, line: String) = JLabel().apply {

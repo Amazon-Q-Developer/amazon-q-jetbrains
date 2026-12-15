@@ -20,13 +20,20 @@ import kotlinx.coroutines.yield
 import org.assertj.core.api.Assertions.assertThat
 import org.junit.After
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
+import software.amazon.q.jetbrains.utils.rules.NotificationListenerRule
+import software.amazon.q.resources.AwsCoreBundle
 import software.aws.toolkits.jetbrains.services.amazonq.AmazonQTestBase
 import software.aws.toolkits.jetbrains.services.amazonq.lsp.model.aws.chat.CHAT_LINK_CLICK
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.function.Function
 
 class BrowserConnectorLinkClickTest : AmazonQTestBase() {
+    @Rule
+    @JvmField
+    val notificationListener = NotificationListenerRule(projectRule, disposableRule.disposable)
+
     private lateinit var browserConnector: BrowserConnector
     private val openedLinks = CopyOnWriteArrayList<String>()
 
@@ -48,11 +55,13 @@ class BrowserConnectorLinkClickTest : AmazonQTestBase() {
     fun `link click opens an https link in the browser`() {
         val link = "https://example.com/docs?page=1#intro"
         assertThat(openedLinksAfter(linkClickMessage(link))).containsExactly(link)
+        assertThat(notificationListener.notifications).isEmpty()
     }
 
     @Test
-    fun `link click does not open a file link`() {
+    fun `link click does not open a file link and tells the user`() {
         assertThat(openedLinksAfter(linkClickMessage("file:///etc/hosts"))).isEmpty()
+        assertThat(notificationContents()).containsExactly(AwsCoreBundle.message("general.link_not_opened"))
     }
 
     @Test
@@ -66,9 +75,15 @@ class BrowserConnectorLinkClickTest : AmazonQTestBase() {
     }
 
     @Test
-    fun `user guide message does not open a file or custom scheme link`() {
+    fun `user guide message does not open a file or custom scheme link and tells the user each time`() {
         assertThat(openedLinksAfter(userGuideMessage("file:///etc/hosts"), userGuideMessage("myapp://open"))).isEmpty()
+        assertThat(notificationContents()).containsExactly(
+            AwsCoreBundle.message("general.link_not_opened"),
+            AwsCoreBundle.message("general.link_not_opened"),
+        )
     }
+
+    private fun notificationContents() = notificationListener.notifications.map { it.content }
 
     // Sends each message and then a last https link click; messages are handled in order, so the last one opening means all were handled.
     private fun openedLinksAfter(vararg messages: String): List<String> = runBlocking {

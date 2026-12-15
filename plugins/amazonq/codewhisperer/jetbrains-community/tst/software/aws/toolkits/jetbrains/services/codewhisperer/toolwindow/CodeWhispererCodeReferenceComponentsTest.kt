@@ -4,6 +4,7 @@
 package software.aws.toolkits.jetbrains.services.codewhisperer.toolwindow
 
 import com.intellij.ide.BrowserUtil
+import com.intellij.testFramework.DisposableRule
 import com.intellij.testFramework.runInEdtAndWait
 import com.intellij.ui.components.ActionLink
 import com.intellij.util.ui.UIUtil
@@ -15,7 +16,9 @@ import org.junit.After
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
+import software.amazon.q.jetbrains.utils.rules.NotificationListenerRule
 import software.amazon.q.jetbrains.utils.rules.PythonCodeInsightTestFixtureRule
+import software.amazon.q.resources.AwsCoreBundle
 import software.aws.toolkits.jetbrains.services.amazonq.lsp.model.aws.textDocument.InlineCompletionReference
 import software.aws.toolkits.jetbrains.services.amazonq.lsp.model.aws.textDocument.InlineCompletionReferencePosition
 import java.util.concurrent.CopyOnWriteArrayList
@@ -24,6 +27,14 @@ class CodeWhispererCodeReferenceComponentsTest {
     @Rule
     @JvmField
     val projectRule = PythonCodeInsightTestFixtureRule()
+
+    @Rule
+    @JvmField
+    val disposableRule = DisposableRule()
+
+    @Rule
+    @JvmField
+    val notificationListener = NotificationListenerRule(projectRule, disposableRule.disposable)
 
     private val openedLinks = CopyOnWriteArrayList<String>()
 
@@ -43,13 +54,15 @@ class CodeWhispererCodeReferenceComponentsTest {
         clickRepositoryLink("https://example.com/repository")
 
         assertThat(openedLinks).containsExactly("https://example.com/repository")
+        assertThat(notificationListener.notifications).isEmpty()
     }
 
     @Test
-    fun `repository link of a code reference does not open a file url`() {
+    fun `repository link of a code reference does not open a file url and tells the user`() {
         clickRepositoryLink("file:///etc/hosts")
 
         assertThat(openedLinks).isEmpty()
+        assertThat(notificationListener.notifications.map { it.content }).containsExactly(AwsCoreBundle.message("general.link_not_opened"))
     }
 
     private fun clickRepositoryLink(url: String) = runInEdtAndWait {

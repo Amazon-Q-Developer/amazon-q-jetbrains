@@ -27,6 +27,7 @@ import software.amazon.q.core.utils.info
 import software.amazon.q.core.utils.putNextEntry
 import software.amazon.q.core.utils.warn
 import software.aws.toolkits.jetbrains.services.amazonq.profile.QRegionProfileManager
+import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.utils.isIssueFileAllowed
 import software.aws.toolkits.jetbrains.services.codewhisperer.credentials.CodeWhispererClientAdaptor
 import software.aws.toolkits.jetbrains.services.codewhisperer.util.CodeWhispererConstants
 import software.aws.toolkits.jetbrains.services.codewhisperer.util.CodeWhispererZipUploadManager
