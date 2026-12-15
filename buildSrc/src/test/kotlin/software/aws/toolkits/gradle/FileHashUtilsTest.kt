@@ -86,4 +86,86 @@ class FileHashUtilsTest {
             .hasMessageContaining("No sha384 hash for servers.zip")
         assertThat(file).exists()
     }
+
+    @Test
+    fun `hashesByFileName maps the last segment of each URL to its hashes`() {
+        val hashes = hashesByFileName(
+            listOf(
+                "https://example.com/flare/1.0/servers.zip" to listOf("sha384:$abcSha384"),
+                "https://example.com/flare/1.0/server.js" to listOf("sha384:$millionASha384"),
+            )
+        )
+
+        assertThat(hashes).containsExactlyInAnyOrderEntriesOf(
+            mapOf("servers.zip" to listOf("sha384:$abcSha384"), "server.js" to listOf("sha384:$millionASha384"))
+        )
+    }
+
+    @Test
+    fun `hashesByFileName fails when two URLs end in the same file name`() {
+        assertThatThrownBy {
+            hashesByFileName(
+                listOf(
+                    "https://example.com/a/servers.zip" to listOf("sha384:$abcSha384"),
+                    "https://example.com/b/servers.zip" to listOf("sha384:$millionASha384"),
+                )
+            )
+        }
+            .isInstanceOf(GradleException::class.java)
+            .hasMessageContaining("servers.zip")
+    }
+
+    @Test
+    fun `verifySha384ByFileName checks a listed file that is not a zip`(@TempDir tempDir: File) {
+        val zip = tempDir.zipWith("abc")
+        val script = tempDir.resolve("server.js").apply { writeText("abc") }
+
+        assertThatThrownBy {
+            verifySha384ByFileName(
+                listOf(zip, script),
+                mapOf("servers.zip" to listOf("sha384:$abcSha384"), "server.js" to listOf("sha384:$millionASha384"))
+            )
+        }
+            .isInstanceOf(GradleException::class.java)
+            .hasMessageContaining("Hash mismatch for server.js")
+        assertThat(script).doesNotExist()
+    }
+
+    @Test
+    fun `verifySha384ByFileName passes when every listed file matches`(@TempDir tempDir: File) {
+        val zip = tempDir.zipWith("abc")
+        val script = tempDir.resolve("server.js").apply { writeText("abc") }
+
+        verifySha384ByFileName(
+            listOf(zip, script),
+            mapOf("servers.zip" to listOf("sha384:$abcSha384"), "server.js" to listOf("sha384:$abcSha384"))
+        )
+
+        assertThat(zip).exists()
+        assertThat(script).exists()
+    }
+
+    @Test
+    fun `verifySha384ByFileName fails when a listed file was not downloaded`(@TempDir tempDir: File) {
+        val zip = tempDir.zipWith("abc")
+
+        assertThatThrownBy {
+            verifySha384ByFileName(
+                listOf(zip),
+                mapOf("servers.zip" to listOf("sha384:$abcSha384"), "clients.zip" to listOf("sha384:$abcSha384"))
+            )
+        }
+            .isInstanceOf(GradleException::class.java)
+            .hasMessageContaining("No downloaded file is named clients.zip")
+    }
+
+    @Test
+    fun `verifySha384ByFileName does not check a file that is not listed`(@TempDir tempDir: File) {
+        val zip = tempDir.zipWith("abc")
+        val licenses = tempDir.resolve("THIRD_PARTY_LICENSES").apply { writeText("text without a hash") }
+
+        verifySha384ByFileName(listOf(zip, licenses), mapOf("servers.zip" to listOf("sha384:$abcSha384")))
+
+        assertThat(licenses).exists()
+    }
 }

@@ -406,6 +406,67 @@ class CodeWhispererCodeScanTest : CodeWhispererCodeScanTestBase(PythonCodeInsigh
     }
 
     @Test
+    fun `a project review tells the user when no content root can be resolved`() {
+        val path = projectFilePathIn(codeScanSessionSpy)
+
+        val res = withoutResolvedContentRoots {
+            codeScanSessionSpy.mapToCodeScanIssues(listOf(findingAt(path), findingAt(path)), project, "jobId")
+        }
+
+        assertThat(res).isEmpty()
+        assertThat(notificationListener.notifications.map { it.title to it.content }).containsExactly(
+            message("codewhisperer.codescan.scan_display") to message("codewhisperer.codescan.issues_not_shown_no_content_root", 2)
+        )
+        assertThat(notificationListener.notifications.single().content).contains("2 code issues")
+    }
+
+    @Test
+    fun `a review that drops no issue does not notify when no content root can be resolved`() {
+        val reviewed = outsideFile()
+        val review = fileReviewOf(reviewed, initiatedByChat = true)
+
+        val res = withoutResolvedContentRoots {
+            review.mapToCodeScanIssues(listOf(findingAt("${project.name}/${reviewed.name}")), project, "jobId")
+        }
+
+        assertThat(res).hasSize(1)
+        assertThat(notificationListener.notifications).isEmpty()
+    }
+
+    @Test
+    fun `a file review started from chat tells the user when no content root can be resolved`() {
+        val review = fileReviewOf(psifile.virtualFile, initiatedByChat = true)
+
+        val res = withoutResolvedContentRoots { review.mapToCodeScanIssues(listOf(findingAt(projectFilePathIn(review))), project, "jobId") }
+
+        assertThat(res).isEmpty()
+        assertThat(notificationListener.notifications.map { it.content }).containsExactly(
+            message("codewhisperer.codescan.issues_not_shown_no_content_root", 1)
+        )
+    }
+
+    @Test
+    fun `an automatic file review does not notify when no content root can be resolved`() {
+        val review = fileReviewOf(psifile.virtualFile, initiatedByChat = false)
+
+        val res = withoutResolvedContentRoots { review.mapToCodeScanIssues(listOf(findingAt(projectFilePathIn(review))), project, "jobId") }
+
+        assertThat(res).isEmpty()
+        assertThat(notificationListener.notifications).isEmpty()
+    }
+
+    @Test
+    fun `a project review does not notify when a resolved content root leaves out the file`() {
+        val outside = outsideFile()
+        sessionConfigSpy.stub { onGeneric { sessionConfigSpy.projectRoot }.thenReturn(checkNotNull(outside.parent)) }
+
+        val res = codeScanSessionSpy.mapToCodeScanIssues(listOf(findingAt(outside.name)), project, "jobId")
+
+        assertThat(res).isEmpty()
+        assertThat(notificationListener.notifications).isEmpty()
+    }
+
+    @Test
     fun `mapToCodeScanIssues does not resolve the content roots when the service returns no issues`() {
         val (res, lookups) = countPathLookups { codeScanSessionSpy.mapToCodeScanIssues(listOf("[]"), project, "jobId") }
 
@@ -518,6 +579,21 @@ class CodeWhispererCodeScanTest : CodeWhispererCodeScanTestBase(PythonCodeInsigh
     }
 
     private fun virtualFileAt(nioPath: Path): VirtualFile = mock { on { path } doReturn nioPath.toString() }
+
+    // The finding path of the project file psifile, relative to the review root of [review].
+    private fun projectFilePathIn(review: CodeWhispererCodeScanSession): String =
+        psifile.virtualFile.toNioPath().relativeTo(review.sessionContext.sessionConfig.projectRoot.toNioPath()).toString().replace('\\', '/')
+
+    // Runs [block] while realContentRootPaths returns no root, as when no content root of the project can be resolved.
+    private fun <T> withoutResolvedContentRoots(block: () -> T): T {
+        mockkStatic(::realContentRootPaths)
+        try {
+            every { realContentRootPaths(any()) } returns emptyList()
+            return block()
+        } finally {
+            unmockkStatic(::realContentRootPaths)
+        }
+    }
 
     // Records the links passed to BrowserUtil.browse(String), browse(URL) and browse(URI) instead of opening them.
     private fun linksOpenedDuring(block: () -> Unit): List<String> {

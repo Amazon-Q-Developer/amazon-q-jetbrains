@@ -10,8 +10,10 @@ import com.intellij.openapi.vfs.VirtualFile
 import org.slf4j.Logger
 import org.slf4j.LoggerFactory
 import software.amazon.q.core.utils.warn
+import software.amazon.q.jetbrains.utils.notifyWarn
 import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.CodeWhispererCodeScanIssue
 import software.aws.toolkits.jetbrains.services.codewhisperer.util.isWithin
+import software.aws.toolkits.resources.message
 import java.nio.file.Path
 
 private val LOG = LoggerFactory.getLogger("software.aws.toolkits.jetbrains.services.codewhisperer.codescan.utils.CodeScanProjectPathUtils")
@@ -97,12 +99,20 @@ class OutsideProjectIssueCounter(private val realRoots: List<Path>) {
 
     /**
      * Logs [count] in one WARN line when it is above zero. The line has no path or file name, and it names the
-     * unresolved content roots as the reason when [realRoots] is empty.
+     * unresolved content roots as the reason when [realRoots] is empty. In that case, when [project] is not null, it
+     * also shows one warning notification with [count].
      */
-    fun warnIfAny(log: Logger) {
+    fun warnIfAny(log: Logger, project: Project? = null) {
         if (count <= 0) return
         if (realRoots.isEmpty()) {
             log.warn { "Code review issues not shown because no content root of the project could be resolved: $count" }
+            if (project != null) {
+                notifyWarn(
+                    message("codewhisperer.codescan.scan_display"),
+                    message("codewhisperer.codescan.issues_not_shown_no_content_root", count),
+                    project
+                )
+            }
         } else {
             log.warn { "Code review issues not shown because their file is outside the project: $count" }
         }

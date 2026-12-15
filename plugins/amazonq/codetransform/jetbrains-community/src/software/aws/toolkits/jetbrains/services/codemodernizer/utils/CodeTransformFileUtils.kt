@@ -171,7 +171,7 @@ fun unzipFile(zipFilePath: Path, destDir: Path, isSqlMetadata: Boolean = false, 
                     // Flatten on both entry separators, not on File.separatorChar, so the result is the same on every platform.
                     fileName = zipEntry.name.substringAfterLast(ZIP_ENTRY_SEPARATOR).substringAfterLast(BACKSLASH_ENTRY_SEPARATOR)
                     if (fileName.isEmpty()) {
-                        // a folder entry written with '\', which ZipEntry.isDirectory does not recognize
+                        // a folder entry written with '\', which ZipEntry.isDirectory does not recognize, or an empty name
                         return@mapNotNull null
                     }
                 }

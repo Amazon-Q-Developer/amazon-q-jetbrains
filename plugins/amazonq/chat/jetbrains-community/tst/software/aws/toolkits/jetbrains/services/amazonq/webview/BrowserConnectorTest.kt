@@ -34,6 +34,7 @@ import org.mockito.kotlin.never
 import org.mockito.kotlin.spy
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
+import software.amazon.q.jetbrains.utils.rules.NotificationListenerRule
 import software.amazon.q.jetbrains.utils.satisfiesKt
 import software.aws.toolkits.jetbrains.services.amazonq.AmazonQTestBase
 import software.aws.toolkits.jetbrains.services.amazonq.apps.AmazonQApp
@@ -50,6 +51,7 @@ import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.utils.isR
 import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.utils.realContentRootPaths
 import software.aws.toolkits.jetbrains.services.codewhisperer.util.CodeWhispererConstants
 import software.aws.toolkits.jetbrains.settings.MeetQSettings
+import software.aws.toolkits.resources.message
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.function.Function
@@ -58,6 +60,10 @@ class BrowserConnectorTest : AmazonQTestBase() {
     @Rule
     @JvmField
     val tempFolder = TemporaryFolder()
+
+    @Rule
+    @JvmField
+    val notificationListener = NotificationListenerRule(projectRule, disposableRule.disposable)
 
     private lateinit var browserConnector: BrowserConnector
     private lateinit var mockCodeScanManager: CodeWhispererCodeScanManager
@@ -134,6 +140,7 @@ class BrowserConnectorTest : AmazonQTestBase() {
         }
 
         assertThat(rootLookups).isZero()
+        assertThat(notificationListener.notifications).isEmpty()
     }
 
     @Test
@@ -296,6 +303,46 @@ class BrowserConnectorTest : AmazonQTestBase() {
 
     @Test
     fun `parseFindingsMessages should skip files outside the project content roots`() {
+        val projectDir = tempFolder.newFolder("project").toPath().toRealPath()
+
+        withContentRoots(listOf(projectDir)) { browserConnector.parseFindingsMessages(findingsMessageForTempFile()) }
+
+        // The file exists and has a document, so only the project check keeps it from being reported.
+        verify(mockCodeScanManager, never()).addOnDemandIssues(
+            any(),
+            any(),
+            eq(CodeWhispererConstants.CodeAnalysisScope.AGENTIC)
+        )
+        assertThat(notificationListener.notifications).isEmpty()
+    }
+
+    @Test
+    fun `parseFindingsMessages tells the user when no content root can be resolved`() {
+        withContentRoots(emptyList()) { browserConnector.parseFindingsMessages(findingsMessageForTempFile()) }
+
+        verify(mockCodeScanManager, never()).addOnDemandIssues(
+            any(),
+            any(),
+            eq(CodeWhispererConstants.CodeAnalysisScope.AGENTIC)
+        )
+        // The one dropped entry holds two issues, and both are counted.
+        assertThat(notificationListener.notifications.map { it.content }).containsExactly(
+            message("codewhisperer.codescan.issues_not_shown_no_content_root", 2)
+        )
+    }
+
+    private fun withContentRoots(roots: List<Path>, block: () -> Unit) {
+        mockkStatic(::realContentRootPaths)
+        try {
+            every { realContentRootPaths(project) } returns roots
+            block()
+        } finally {
+            unmockkStatic(::realContentRootPaths)
+        }
+    }
+
+    // A findings message with one entry of two issues on an existing file in tempFolder, which is outside the test project.
+    private fun findingsMessageForTempFile(): String {
         val outsideFile = tempFolder.newFile("file.kt").toPath()
         Files.writeString(outsideFile, "class Outside\n")
         val filePath = checkNotNull(LocalFileSystem.getInstance().refreshAndFindFileByNioFile(outsideFile)).path
@@ -310,8 +357,8 @@ class BrowserConnectorTest : AmazonQTestBase() {
             filePath = filePath, findingContext = "test context"
         )
 
-        val aggregatedIssue = AggregatedCodeScanIssue(filePath, listOf(issue))
-        val findingsMessage = """
+        val aggregatedIssue = AggregatedCodeScanIssue(filePath, listOf(issue, issue.copy(startLine = 2, endLine = 2)))
+        return """
         {
             "additionalMessages": [
                 {
@@ -321,15 +368,6 @@ class BrowserConnectorTest : AmazonQTestBase() {
             ]
         }
         """.trimIndent()
-
-        browserConnector.parseFindingsMessages(findingsMessage)
-
-        // The file exists and has a document, so only the project check keeps it from being reported.
-        verify(mockCodeScanManager, never()).addOnDemandIssues(
-            any(),
-            any(),
-            eq(CodeWhispererConstants.CodeAnalysisScope.AGENTIC)
-        )
     }
 
     @Test

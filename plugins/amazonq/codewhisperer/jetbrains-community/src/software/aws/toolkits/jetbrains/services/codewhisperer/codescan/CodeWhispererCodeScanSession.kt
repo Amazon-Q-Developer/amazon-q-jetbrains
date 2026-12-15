@@ -387,7 +387,8 @@ class CodeWhispererCodeScanSession(val sessionContext: CodeScanSessionContext) {
                 issue.rangeHighlighter = issue.addRangeHighlighter()
             }
         }
-        outsideProjectIssues.warnIfAny(LOG)
+        // An automatic file review logs without a notification, so the notification does not repeat on each automatic review.
+        outsideProjectIssues.warnIfAny(LOG, sessionContext.project.takeUnless { isAutoScan() })
         return issues
     }
 

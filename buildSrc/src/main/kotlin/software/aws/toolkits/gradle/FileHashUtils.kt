@@ -26,6 +26,31 @@ fun verifySha384(file: File, hashes: List<String>) {
     }
 }
 
+/**
+ * Maps the last segment of each URL in [hashesByUrl] to the hashes listed with it. The Download task names each file
+ * after that segment. Throws [GradleException] when two URLs end in the same segment.
+ */
+fun hashesByFileName(hashesByUrl: List<Pair<String, List<String>>>): Map<String, List<String>> {
+    val hashesByName = hashesByUrl.groupBy({ (url, _) -> url.substringAfterLast('/') }, { (_, hashes) -> hashes })
+    val duplicateNames = hashesByName.filterValues { it.size > 1 }.keys
+    if (duplicateNames.isNotEmpty()) {
+        throw GradleException("More than one download has the file name $duplicateNames")
+    }
+    return hashesByName.mapValues { (_, hashes) -> hashes.single() }
+}
+
+/**
+ * Checks the file named after each key of [hashesByFileName] with [verifySha384]. Throws [GradleException] when [files]
+ * has no file with one of those names. Files with any other name are not checked.
+ */
+fun verifySha384ByFileName(files: Collection<File>, hashesByFileName: Map<String, List<String>>) {
+    val filesByName = files.associateBy { it.name }
+    hashesByFileName.forEach { (name, hashes) ->
+        val file = filesByName[name] ?: throw GradleException("No downloaded file is named $name")
+        verifySha384(file, hashes)
+    }
+}
+
 private fun sha384Hex(file: File): String {
     val digest = MessageDigest.getInstance("SHA-384")
     DigestInputStream(file.inputStream(), digest).use { it.copyTo(OutputStream.nullOutputStream()) }

@@ -220,8 +220,9 @@ fun logoutFromSsoConnection(project: Project?, connection: AwsBearerTokenConnect
 
 /**
  * [logoutFromSsoConnection] with the portal logout call and its executor passed in.
- * Submits [portalLogout] to [executor] when the connection's token provider supports logout and holds a token,
- * then deletes the connection and invokes [callback] regardless of the result of that call.
+ * Submits [portalLogout] to [executor] when the connection's token provider supports logout and holds a token. When
+ * the provider does not support logout or holds no token, logs one INFO line that names which. Then deletes the
+ * connection and invokes [callback] regardless of the result of [portalLogout].
  * A cancellation before or while [portalLogout] is submitted still deletes the connection and invokes [callback], then propagates.
  */
 @VisibleForTesting
@@ -247,8 +248,16 @@ fun logoutFromSsoConnectionWith(
 
 private fun submitPortalLogout(connection: AwsBearerTokenConnection, portalLogout: (String, String) -> Unit, executor: Executor) {
     try {
-        val provider = connection.getConnectionSettings().tokenProvider.delegate as? BearerTokenProvider
-        val accessToken = provider?.takeIf { it.supportsLogout() }?.currentToken()?.accessToken ?: return
+        val provider = (connection.getConnectionSettings().tokenProvider.delegate as? BearerTokenProvider)?.takeIf { it.supportsLogout() }
+        if (provider == null) {
+            getLogger<ToolkitAuthManager>().info { "Skipped SSO portal logout: the token provider does not support logout" }
+            return
+        }
+        val accessToken = provider.currentToken()?.accessToken
+        if (accessToken == null) {
+            getLogger<ToolkitAuthManager>().info { "Skipped SSO portal logout: no access token is held" }
+            return
+        }
         val region = connection.region
         executor.execute {
             try {

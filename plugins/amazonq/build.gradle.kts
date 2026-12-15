@@ -6,7 +6,8 @@ import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import de.undercouch.gradle.tasks.download.Download
 import org.jetbrains.intellij.platform.gradle.tasks.PrepareSandboxTask
 import software.aws.toolkits.gradle.changelog.tasks.GeneratePluginChangeLog
-import software.aws.toolkits.gradle.verifySha384
+import software.aws.toolkits.gradle.hashesByFileName
+import software.aws.toolkits.gradle.verifySha384ByFileName
 
 plugins {
     id("toolkit-publishing-conventions")
@@ -96,8 +97,7 @@ val flareManifest = flareManifestFile.map { jacksonObjectMapper().disable(Deseri
 // use darwin-aarch64 because its the smallest and we're going to throw away everything platform specific
 val latestFlare = flareManifest.map { it.versions.first() }
 val darwinFlare = latestFlare.map { it.targets.first { target -> target.platform == "darwin" && target.arch == "arm64" } }
-// Download names each file after the last segment of its URL
-val flareHashesByFileName = darwinFlare.map { it.contents.associate { content -> content.url.substringAfterLast('/') to content.hashes.orEmpty() } }
+val flareHashesByFileName = darwinFlare.map { target -> hashesByFileName(target.contents.map { content -> content.url to content.hashes.orEmpty() }) }
 
 val downloadFlareArtifacts by tasks.registering(Download::class) {
     dependsOn(downloadFlareManifest)
@@ -125,10 +125,14 @@ val prepareBundledFlare by tasks.registering(Copy::class) {
     into(dest)
     from(downloadFlareArtifacts.map { it.outputFiles.filterNot { file -> file.name.endsWith(".zip") } })
 
+    // Checks each content file of the darwin/arm64 target, of any type, before anything is copied.
+    // The third-party licenses file has no hash in the manifest and is not checked.
+    doFirst {
+        verifySha384ByFileName(downloadFlareArtifacts.get().outputFiles, flareHashesByFileName.get())
+    }
+
     doLast {
-        val hashes = flareHashesByFileName.get()
         val zips = downloadFlareArtifacts.get().outputFiles.filter { it.name.endsWith(".zip") }
-        zips.forEach { verifySha384(it, hashes[it.name].orEmpty()) }
 
         copy {
             into(dest)

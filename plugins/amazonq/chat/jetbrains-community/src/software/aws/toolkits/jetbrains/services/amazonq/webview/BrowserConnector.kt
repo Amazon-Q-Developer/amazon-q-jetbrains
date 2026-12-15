@@ -753,7 +753,7 @@ class BrowserConnector(
                     }
                 }
             }
-            outsideProjectIssues.warnIfAny(LOG)
+            outsideProjectIssues.warnIfAny(LOG, project)
 
             if (mappedFindings.isNotEmpty()) {
                 CodeWhispererCodeScanManager.getInstance(project)
