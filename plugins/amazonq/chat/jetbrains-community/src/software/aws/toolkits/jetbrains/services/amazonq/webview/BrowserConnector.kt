@@ -8,7 +8,6 @@ import com.fasterxml.jackson.databind.node.ObjectNode
 import com.fasterxml.jackson.module.kotlin.readValue
 import com.fasterxml.jackson.module.kotlin.treeToValue
 import com.google.gson.Gson
-import com.intellij.ide.BrowserUtil
 import com.intellij.ide.util.RunOnceUtil
 import com.intellij.openapi.application.runInEdt
 import com.intellij.openapi.application.runReadAction
@@ -40,6 +39,7 @@ import software.amazon.q.core.utils.error
 import software.amazon.q.core.utils.getLogger
 import software.amazon.q.core.utils.info
 import software.amazon.q.core.utils.warn
+import software.amazon.q.jetbrains.utils.browseIfWebUrl
 import software.aws.toolkits.jetbrains.services.amazonq.GetAmazonQLogsAction
 import software.aws.toolkits.jetbrains.services.amazonq.apps.AppConnection
 import software.aws.toolkits.jetbrains.services.amazonq.commands.MessageSerializer
@@ -113,6 +113,8 @@ import software.aws.toolkits.jetbrains.services.amazonqCodeScan.auth.isCodeScanA
 import software.aws.toolkits.jetbrains.services.codemodernizer.utils.isCodeTransformAvailable
 import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.CodeWhispererCodeScanIssue
 import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.CodeWhispererCodeScanManager
+import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.utils.OutsideProjectIssueCounter
+import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.utils.realContentRootPaths
 import software.aws.toolkits.jetbrains.services.codewhisperer.customization.CodeWhispererModelConfigurator
 import software.aws.toolkits.jetbrains.services.codewhisperer.settings.CodeWhispererConfigurable
 import software.aws.toolkits.jetbrains.services.codewhisperer.util.CodeWhispererConstants
@@ -205,7 +207,7 @@ class BrowserConnector(
 
                     // some weird issue preventing deserialization from working
                     "open-user-guide" -> {
-                        BrowserUtil.browse(node.get("userGuideLink").asText())
+                        browseIfWebUrl(node.get("userGuideLink")?.asText(), project)
                     }
                     "send-telemetry" -> {
                         val source = node.get("source")
@@ -440,7 +442,7 @@ class BrowserConnector(
             }
 
             CHAT_LINK_CLICK -> {
-                node.get("params")?.get("link")?.asText()?.let { BrowserUtil.browse(it) }
+                browseIfWebUrl(node.get("params")?.get("link")?.asText(), project)
             }
 
             CHAT_INFO_LINK_CLICK -> {
@@ -697,13 +699,17 @@ class BrowserConnector(
         try {
             val findings = deserializeFindings(responsePayload)
             val scannedFiles = mutableListOf<VirtualFile>()
+            // Resolve the content roots only when the reply lists an issue file; most chat replies list none.
+            val outsideProjectIssues = OutsideProjectIssueCounter(
+                if (findings.any { it.body.isNotEmpty() }) realContentRootPaths(project) else emptyList()
+            )
             val mappedFindings = buildList {
                 for (finding in findings) {
                     for (aggregatedIssue in finding.body) {
                         val file = LocalFileSystem.getInstance().findFileByIoFile(
                             Path.of(aggregatedIssue.filePath).toFile()
                         )
-                        if (file?.isDirectory == false) {
+                        if (file != null && !file.isDirectory && outsideProjectIssues.isInsideRoots(file, aggregatedIssue.issues.size)) {
                             scannedFiles.add(file)
                             runReadAction {
                                 FileDocumentManager.getInstance().getDocument(file)
@@ -747,6 +753,7 @@ class BrowserConnector(
                     }
                 }
             }
+            outsideProjectIssues.warnIfAny(LOG, project)
 
             if (mappedFindings.isNotEmpty()) {
                 CodeWhispererCodeScanManager.getInstance(project)

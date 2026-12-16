@@ -38,6 +38,10 @@ import software.amazon.q.jetbrains.utils.assertIsNonDispatchThread
 import software.aws.toolkits.jetbrains.services.amazonq.profile.QRegionProfileManager
 import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.sessionconfig.CodeScanSessionConfig
 import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.sessionconfig.PayloadContext
+import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.utils.OutsideProjectIssueCounter
+import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.utils.isOutsideContentRoots
+import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.utils.realContentRootPaths
+import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.utils.resolveScanFindingFile
 import software.aws.toolkits.jetbrains.services.codewhisperer.credentials.CodeWhispererClientAdaptor
 import software.aws.toolkits.jetbrains.services.codewhisperer.explorer.CodeWhispererExplorerActionManager
 import software.aws.toolkits.jetbrains.services.codewhisperer.model.CodeScanResponseContext
@@ -55,7 +59,6 @@ import software.aws.toolkits.jetbrains.services.codewhisperer.util.CodeWhisperer
 import software.aws.toolkits.jetbrains.services.codewhisperer.util.getTelemetryErrorMessage
 import software.aws.toolkits.resources.message
 import software.aws.toolkits.telemetry.CodewhispererLanguage
-import java.nio.file.Path
 import java.time.Duration
 import java.time.Instant
 import java.util.UUID
@@ -317,11 +320,24 @@ class CodeWhispererCodeScanSession(val sessionContext: CodeScanSessionContext) {
         if (isProjectScope()) {
             LOG.debug { "Total code review issues returned from service: ${scanRecommendations.size}" }
         }
-        return scanRecommendations.mapNotNull { recommendation ->
+        val projectRootPath = sessionContext.sessionConfig.projectRoot.path
+        // A file review can cover a file the user opened from outside the project: keep findings on that file. Every other
+        // file, including a link inside the project that points outside it, still needs the project check.
+        val reviewedFileOutsideProject = sessionContext.sessionConfig.getSelectedFile()
+            ?.takeIf { sessionContext.codeAnalysisScope == CodeWhispererConstants.CodeAnalysisScope.FILE }
+            ?.takeIf { isOutsideContentRoots(sessionContext.project, it) }
+        val outsideProjectIssues = OutsideProjectIssueCounter(
+            if (scanRecommendations.isEmpty()) emptyList() else realContentRootPaths(sessionContext.project)
+        )
+        val issues = scanRecommendations.mapNotNull { recommendation ->
             val file = try {
-                LocalFileSystem.getInstance().findFileByIoFile(
-                    Path.of(sessionContext.sessionConfig.projectRoot.path, recommendation.filePath.substringAfter(sessionContext.project.name)).toFile()
-                )
+                val findingPath = resolveScanFindingFile(projectRootPath, sessionContext.project.name, recommendation.filePath)
+                if (findingPath == null) {
+                    outsideProjectIssues.add()
+                }
+                findingPath
+                    ?.let { LocalFileSystem.getInstance().findFileByIoFile(it.toFile()) }
+                    ?.takeIf { it == reviewedFileOutsideProject || outsideProjectIssues.isInsideRoots(it) }
             } catch (e: Exception) {
                 LOG.debug { "Cannot find file at location ${recommendation.filePath}" }
                 null
@@ -356,7 +372,8 @@ class CodeWhispererCodeScanSession(val sessionContext: CodeScanSessionContext) {
                         codeSnippet = recommendation.codeSnippet,
                         isVisible = !isIssueIgnored,
                         autoDetected = isAutoScan(),
-                        scanJobId = jobId
+                        scanJobId = jobId,
+                        isReviewedFileOutsideProject = file == reviewedFileOutsideProject,
                     )
                 }
             } else {
@@ -370,6 +387,9 @@ class CodeWhispererCodeScanSession(val sessionContext: CodeScanSessionContext) {
                 issue.rangeHighlighter = issue.addRangeHighlighter()
             }
         }
+        // An automatic file review logs without a notification, so the notification does not repeat on each automatic review.
+        outsideProjectIssues.warnIfAny(LOG, sessionContext.project.takeUnless { isAutoScan() })
+        return issues
     }
 
     private fun isProjectScope(): Boolean = sessionContext.codeAnalysisScope == CodeWhispererConstants.CodeAnalysisScope.PROJECT

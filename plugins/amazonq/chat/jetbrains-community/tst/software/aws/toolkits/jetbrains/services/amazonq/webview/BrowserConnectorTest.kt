@@ -11,13 +11,18 @@ import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.testFramework.fixtures.CodeInsightTestFixture
 import com.intellij.testFramework.replaceService
 import com.intellij.ui.jcef.JBCefJSQuery
+import io.mockk.every
+import io.mockk.mockkStatic
+import io.mockk.unmockkStatic
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import org.assertj.core.api.Assertions.assertThat
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import org.mockito.Mockito.mockStatic
 import org.mockito.kotlin.any
 import org.mockito.kotlin.argumentCaptor
@@ -29,6 +34,7 @@ import org.mockito.kotlin.never
 import org.mockito.kotlin.spy
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
+import software.amazon.q.jetbrains.utils.rules.NotificationListenerRule
 import software.amazon.q.jetbrains.utils.satisfiesKt
 import software.aws.toolkits.jetbrains.services.amazonq.AmazonQTestBase
 import software.aws.toolkits.jetbrains.services.amazonq.apps.AmazonQApp
@@ -41,11 +47,24 @@ import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.CodeWhisp
 import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.Description
 import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.Recommendation
 import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.SuggestedFix
+import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.utils.isRealPathInsideAny
+import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.utils.realContentRootPaths
 import software.aws.toolkits.jetbrains.services.codewhisperer.util.CodeWhispererConstants
 import software.aws.toolkits.jetbrains.settings.MeetQSettings
+import software.aws.toolkits.resources.message
+import java.nio.file.Files
+import java.nio.file.Path
 import java.util.function.Function
 
 class BrowserConnectorTest : AmazonQTestBase() {
+    @Rule
+    @JvmField
+    val tempFolder = TemporaryFolder()
+
+    @Rule
+    @JvmField
+    val notificationListener = NotificationListenerRule(projectRule, disposableRule.disposable)
+
     private lateinit var browserConnector: BrowserConnector
     private lateinit var mockCodeScanManager: CodeWhispererCodeScanManager
     private lateinit var mockLocalFileSystem: LocalFileSystem
@@ -96,6 +115,60 @@ class BrowserConnectorTest : AmazonQTestBase() {
             """.trimIndent()
         )
 
+        verify(mockCodeScanManager, never()).addOnDemandIssues(any(), any(), any())
+    }
+
+    @Test
+    fun `parseFindingsMessages does not resolve the content roots for a reply without issue files`() {
+        var rootLookups = 0
+        mockkStatic(::realContentRootPaths)
+        try {
+            every { realContentRootPaths(any()) } answers {
+                rootLookups++
+                emptyList()
+            }
+
+            browserConnector.parseFindingsMessages(
+                """
+                {
+                  "additionalMessages": []
+                }
+                """.trimIndent()
+            )
+        } finally {
+            unmockkStatic(::realContentRootPaths)
+        }
+
+        assertThat(rootLookups).isZero()
+        assertThat(notificationListener.notifications).isEmpty()
+    }
+
+    @Test
+    fun `parseFindingsMessages does not resolve the content roots when every entry of the reply lists no issue file`() {
+        val reply = """
+            {
+              "additionalMessages": [
+                { "messageId": "first_codeReviewFindings", "body": "[]" },
+                { "messageId": "second_displayFindings", "body": "[]" }
+              ]
+            }
+        """.trimIndent()
+        // The reply has entries, so only the check on their issue files can skip the content roots.
+        assertThat(browserConnector.deserializeFindings(reply).map { it.body }).containsExactly(emptyList(), emptyList())
+        var rootLookups = 0
+        mockkStatic(::realContentRootPaths)
+        try {
+            every { realContentRootPaths(any()) } answers {
+                rootLookups++
+                emptyList()
+            }
+
+            browserConnector.parseFindingsMessages(reply)
+        } finally {
+            unmockkStatic(::realContentRootPaths)
+        }
+
+        assertThat(rootLookups).isZero()
         verify(mockCodeScanManager, never()).addOnDemandIssues(any(), any(), any())
     }
 
@@ -159,6 +232,7 @@ class BrowserConnectorTest : AmazonQTestBase() {
     fun `parseFindingsMessages should process valid findings and verify mappedFindings populated`() {
         val mockVirtualFile = mock<VirtualFile> {
             on { isDirectory } doReturn false
+            on { path } doReturn "/test/file.kt"
         }
         val mockDocument = mock<Document> {
             on { lineCount } doReturn 5
@@ -166,55 +240,138 @@ class BrowserConnectorTest : AmazonQTestBase() {
             on { getLineEndOffset(0) } doReturn 10
         }
 
-        mockStatic(LocalFileSystem::class.java).use { localFileSystemMock ->
-            localFileSystemMock.`when`<LocalFileSystem> { LocalFileSystem.getInstance() }.thenReturn(mockLocalFileSystem)
-            whenever(mockLocalFileSystem.findFileByIoFile(any())) doReturn mockVirtualFile
+        // The light test project has no content root on disk, so stub its roots and the project check for the mocked file.
+        mockkStatic(::isRealPathInsideAny)
+        try {
+            val roots = listOf(Path.of("/test"))
+            every { realContentRootPaths(project) } returns roots
+            every { isRealPathInsideAny("/test/file.kt", roots) } returns true
 
-            mockStatic(FileDocumentManager::class.java).use { fileDocumentManagerMock ->
-                fileDocumentManagerMock.`when`<FileDocumentManager> { FileDocumentManager.getInstance() } doReturn mockFileDocumentManager
-                whenever(mockFileDocumentManager.getDocument(mockVirtualFile)) doReturn mockDocument
-                whenever(mockCodeScanManager.isIgnoredIssue(any(), any(), any(), any())) doReturn false
+            mockStatic(LocalFileSystem::class.java).use { localFileSystemMock ->
+                localFileSystemMock.`when`<LocalFileSystem> { LocalFileSystem.getInstance() }.thenReturn(mockLocalFileSystem)
+                whenever(mockLocalFileSystem.findFileByIoFile(any())) doReturn mockVirtualFile
 
-                val issue = FlareCodeScanIssue(
-                    startLine = 1, endLine = 1, comment = "Test comment", title = "Test Issue",
-                    description = Description("Test description", "Test text"), detectorId = "test-detector",
-                    detectorName = "Test Detector", findingId = "test-finding-id", ruleId = "test-rule",
-                    relatedVulnerabilities = listOf("CVE-2023-1234"), severity = "HIGH",
-                    recommendation = Recommendation("Fix this", "https://example.com"),
-                    suggestedFixes = listOf(SuggestedFix("Fix code", "Fixed code")),
-                    scanJobId = "test-job-id", language = "kotlin", autoDetected = false,
-                    filePath = "/test/file.kt", findingContext = "test context"
-                )
+                mockStatic(FileDocumentManager::class.java).use { fileDocumentManagerMock ->
+                    fileDocumentManagerMock.`when`<FileDocumentManager> { FileDocumentManager.getInstance() } doReturn mockFileDocumentManager
+                    whenever(mockFileDocumentManager.getDocument(mockVirtualFile)) doReturn mockDocument
+                    whenever(mockCodeScanManager.isIgnoredIssue(any(), any(), any(), any())) doReturn false
 
-                val aggregatedIssue = AggregatedCodeScanIssue("/test/file.kt", listOf(issue))
-                val findingsMessage = """
-                {
-                    "additionalMessages": [
-                        {
-                            "messageId": "test_codeReviewFindings",
-                            "body": "${jacksonObjectMapper().writeValueAsString(listOf(aggregatedIssue)).replace("\"", "\\\"")}"
-                        },
-                        {
-                            "messageId": "other_message",
-                            "body": "other content"
-                        }
-                    ]
+                    val issue = FlareCodeScanIssue(
+                        startLine = 1, endLine = 1, comment = "Test comment", title = "Test Issue",
+                        description = Description("Test description", "Test text"), detectorId = "test-detector",
+                        detectorName = "Test Detector", findingId = "test-finding-id", ruleId = "test-rule",
+                        relatedVulnerabilities = listOf("related-id-1"), severity = "HIGH",
+                        recommendation = Recommendation("Fix this", "https://example.com"),
+                        suggestedFixes = listOf(SuggestedFix("Fix code", "Fixed code")),
+                        scanJobId = "test-job-id", language = "kotlin", autoDetected = false,
+                        filePath = "/test/file.kt", findingContext = "test context"
+                    )
+
+                    val aggregatedIssue = AggregatedCodeScanIssue("/test/file.kt", listOf(issue))
+                    val findingsMessage = """
+                    {
+                        "additionalMessages": [
+                            {
+                                "messageId": "test_codeReviewFindings",
+                                "body": "${jacksonObjectMapper().writeValueAsString(listOf(aggregatedIssue)).replace("\"", "\\\"")}"
+                            },
+                            {
+                                "messageId": "other_message",
+                                "body": "other content"
+                            }
+                        ]
+                    }
+                    """.trimIndent()
+
+                    browserConnector.parseFindingsMessages(findingsMessage)
+
+                    val issuesCaptor = argumentCaptor<List<CodeWhispererCodeScanIssue>>()
+                    verify(mockCodeScanManager).addOnDemandIssues(
+                        issuesCaptor.capture(),
+                        any(),
+                        eq(CodeWhispererConstants.CodeAnalysisScope.AGENTIC)
+                    )
+
+                    assertThat(issuesCaptor.firstValue).isNotEmpty()
+                    assertThat(issuesCaptor.firstValue[0].title).isEqualTo("Test Issue")
                 }
-                """.trimIndent()
-
-                browserConnector.parseFindingsMessages(findingsMessage)
-
-                val issuesCaptor = argumentCaptor<List<CodeWhispererCodeScanIssue>>()
-                verify(mockCodeScanManager).addOnDemandIssues(
-                    issuesCaptor.capture(),
-                    any(),
-                    eq(CodeWhispererConstants.CodeAnalysisScope.AGENTIC)
-                )
-
-                assertThat(issuesCaptor.firstValue.isNotEmpty())
-                assertThat(issuesCaptor.firstValue[0].title == "Test Issue")
             }
+        } finally {
+            unmockkStatic(::isRealPathInsideAny)
         }
+    }
+
+    @Test
+    fun `parseFindingsMessages skips files outside the project content roots and tells the user`() {
+        val projectDir = tempFolder.newFolder("project").toPath().toRealPath()
+
+        withContentRoots(listOf(projectDir)) { browserConnector.parseFindingsMessages(findingsMessageForTempFile()) }
+
+        // The file exists and has a document, so only the project check keeps it from being reported.
+        verify(mockCodeScanManager, never()).addOnDemandIssues(
+            any(),
+            any(),
+            eq(CodeWhispererConstants.CodeAnalysisScope.AGENTIC)
+        )
+        // The one dropped entry holds two issues, and both are counted.
+        assertThat(notificationListener.notifications.map { it.content }).containsExactly(
+            message("codewhisperer.codescan.issues_not_shown_outside_project", 2)
+        )
+        assertThat(notificationListener.notifications.single().content).contains("2 code issues because their files are")
+    }
+
+    @Test
+    fun `parseFindingsMessages tells the user when no content root can be resolved`() {
+        withContentRoots(emptyList()) { browserConnector.parseFindingsMessages(findingsMessageForTempFile()) }
+
+        verify(mockCodeScanManager, never()).addOnDemandIssues(
+            any(),
+            any(),
+            eq(CodeWhispererConstants.CodeAnalysisScope.AGENTIC)
+        )
+        // The one dropped entry holds two issues, and both are counted.
+        assertThat(notificationListener.notifications.map { it.content }).containsExactly(
+            message("codewhisperer.codescan.issues_not_shown_no_content_root", 2)
+        )
+    }
+
+    private fun withContentRoots(roots: List<Path>, block: () -> Unit) {
+        mockkStatic(::realContentRootPaths)
+        try {
+            every { realContentRootPaths(project) } returns roots
+            block()
+        } finally {
+            unmockkStatic(::realContentRootPaths)
+        }
+    }
+
+    // A findings message with one entry of two issues on an existing file in tempFolder, which is outside the test project.
+    private fun findingsMessageForTempFile(): String {
+        val outsideFile = tempFolder.newFile("file.kt").toPath()
+        Files.writeString(outsideFile, "class Outside\n")
+        val filePath = checkNotNull(LocalFileSystem.getInstance().refreshAndFindFileByNioFile(outsideFile)).path
+
+        val issue = FlareCodeScanIssue(
+            startLine = 1, endLine = 1, comment = null, title = "Outside Issue",
+            description = Description("Test description", "Test text"), detectorId = "test-detector",
+            detectorName = "Test Detector", findingId = "test-finding-id", ruleId = null,
+            relatedVulnerabilities = emptyList(), severity = "HIGH",
+            recommendation = Recommendation("Fix this", "https://example.com"), suggestedFixes = emptyList(),
+            scanJobId = "test-job-id", language = "kotlin", autoDetected = false,
+            filePath = filePath, findingContext = "test context"
+        )
+
+        val aggregatedIssue = AggregatedCodeScanIssue(filePath, listOf(issue, issue.copy(startLine = 2, endLine = 2)))
+        return """
+        {
+            "additionalMessages": [
+                {
+                    "messageId": "test_codeReviewFindings",
+                    "body": "${jacksonObjectMapper().writeValueAsString(listOf(aggregatedIssue)).replace("\"", "\\\"")}"
+                }
+            ]
+        }
+        """.trimIndent()
     }
 
     @Test

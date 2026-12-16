@@ -103,14 +103,18 @@ class ArtifactManager @NonInjectable internal constructor(private val manifestFe
                             // If there is an LSP Manifest with the same version
                             val target = getTargetFromLspManifest(targetVersion)
                             // Get Local LSP files and check if we can re-use existing LSP Artifacts
-                            val artifactPath: Path = if (artifactHelper.getExistingLspArtifacts(targetVersion, target)) {
-                                artifactHelper.getAllLocalLspArtifactsWithinManifestRange(DEFAULT_VERSION_RANGE).first().first
+                            val localArtifactPath = if (artifactHelper.getExistingLspArtifacts(targetVersion, target)) {
+                                artifactHelper.getAllLocalLspArtifactsWithinManifestRange(DEFAULT_VERSION_RANGE)
+                                    .firstOrNull { (folder, _) -> folder.fileName.toString() == targetVersion.serverVersion }
+                                    ?.first
                             } else {
-                                artifactHelper.tryDownloadLspArtifacts(project, targetVersion, target)
-                                    ?: throw LspException("Failed to download LSP artifacts", LspException.ErrorCode.DOWNLOAD_FAILED)
+                                null
                             }
+                            val artifactPath: Path = localArtifactPath
+                                ?: artifactHelper.tryDownloadLspArtifacts(project, targetVersion, target)
+                                ?: throw LspException("Failed to download LSP artifacts", LspException.ErrorCode.DOWNLOAD_FAILED)
 
-                            artifactHelper.deleteOlderLspArtifacts(DEFAULT_VERSION_RANGE)
+                            artifactHelper.deleteOlderLspArtifacts(DEFAULT_VERSION_RANGE, keep = artifactPath)
 
                             Telemetry.languageserver.setup.use {
                                 it.id("q")

@@ -17,6 +17,7 @@ import com.intellij.ui.EditorNotificationPanel
 import software.amazon.q.jetbrains.AwsPlugin
 import software.amazon.q.jetbrains.AwsToolkit
 import software.amazon.q.jetbrains.core.plugin.PluginUpdateManager
+import software.amazon.q.jetbrains.utils.browseIfWebUrl
 import software.amazon.q.resources.AwsCoreBundle
 
 fun checkSeverity(notificationSeverity: String): NotificationSeverity = when (notificationSeverity) {
@@ -76,7 +77,7 @@ object NotificationManager {
                         AllIcons.General.Error
                     )
                     if (openLink == 0) {
-                        BrowserUtil.browse(link)
+                        browseIfWebUrl(link, project)
                     }
                 }
             }

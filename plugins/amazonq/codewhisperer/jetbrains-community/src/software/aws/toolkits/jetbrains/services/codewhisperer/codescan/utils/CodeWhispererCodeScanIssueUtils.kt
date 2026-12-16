@@ -30,8 +30,10 @@ import software.amazon.q.core.utils.convertMarkdownToHTML
 import software.amazon.q.core.utils.debug
 import software.amazon.q.core.utils.getLogger
 import software.amazon.q.core.utils.info
+import software.amazon.q.core.utils.warn
 import software.amazon.q.jetbrains.ToolkitPlaces
 import software.amazon.q.jetbrains.utils.applyPatch
+import software.amazon.q.jetbrains.utils.browseIfWebUrl
 import software.amazon.q.jetbrains.utils.notifyError
 import software.amazon.q.jetbrains.utils.notifyWarn
 import software.amazon.q.jetbrains.utils.pluginAwareExecuteOnPooledThread
@@ -54,6 +56,7 @@ import software.aws.toolkits.jetbrains.services.codewhisperer.util.runIfIdcConne
 import software.aws.toolkits.resources.message
 import software.aws.toolkits.telemetry.CodeFixAction
 import software.aws.toolkits.telemetry.Result
+import java.net.URL
 import javax.swing.Icon
 
 val codeBlockBackgroundColor = JBColor.namedColor("Editor.background", JBColor(0xf7f8fa, 0x2b2d30))
@@ -386,7 +389,21 @@ fun sendCodeRemediationTelemetryToServiceApi(
     }
 }
 
+/** Opens [url], a link in the details of a code issue, through [browseIfWebUrl] with [project] and returns its result. */
+internal fun browseIssueLink(url: URL?, project: Project): Boolean = browseIfWebUrl(url?.toString(), project)
+
 fun applySuggestedFix(project: Project, issue: CodeWhispererCodeScanIssue) {
+    // Patch only a file inside the project's content roots once "..", "." and symlinks are resolved,
+    // or the file the user chose for a file review outside the project.
+    if (!isIssueFileAllowed(issue.project, issue)) {
+        LOG.warn { "Skipping Apply fix: the target file resolves outside the project" }
+        notifyWarn(
+            message("codewhisperer.codescan.scan_display"),
+            message("codewhisperer.codescan.file_outside_project_fix_not_applied"),
+            issue.project
+        )
+        return
+    }
     try {
         val manager = CodeWhispererCodeReferenceManager.getInstance(issue.project)
         WriteCommandAction.runWriteCommandAction(issue.project) {

@@ -7,6 +7,7 @@ package software.aws.toolkits.jetbrains.services.amazonq.lsp
 import com.google.gson.Gson
 import com.google.gson.GsonBuilder
 import com.google.gson.ToNumberPolicy
+import com.intellij.ide.BrowserUtil
 import com.intellij.notification.Notification
 import com.intellij.notification.NotificationAction
 import com.intellij.notification.NotificationType
@@ -19,7 +20,9 @@ import com.intellij.openapi.project.Project
 import com.intellij.testFramework.ApplicationExtension
 import com.intellij.testFramework.junit5.TestDisposable
 import com.intellij.testFramework.replaceService
+import io.mockk.Runs
 import io.mockk.every
+import io.mockk.just
 import io.mockk.mockk
 import io.mockk.mockkObject
 import io.mockk.mockkStatic
@@ -34,15 +37,19 @@ import org.eclipse.lsp4j.ConfigurationItem
 import org.eclipse.lsp4j.ConfigurationParams
 import org.eclipse.lsp4j.MessageActionItem
 import org.eclipse.lsp4j.MessageType
+import org.eclipse.lsp4j.ShowDocumentParams
 import org.eclipse.lsp4j.ShowMessageRequestParams
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.extension.ExtendWith
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.CsvSource
 import software.amazon.awssdk.services.toolkittelemetry.model.MetricUnit
 import software.amazon.q.core.telemetry.DefaultMetricEvent
 import software.amazon.q.core.telemetry.MetricEvent
 import software.amazon.q.core.utils.test.aString
 import software.amazon.q.jetbrains.core.credentials.AwsBearerTokenConnection
 import software.amazon.q.jetbrains.core.credentials.ToolkitConnectionManager
+import software.amazon.q.jetbrains.core.credentials.logoutFromSsoConnection
 import software.amazon.q.jetbrains.core.credentials.pinning.QConnection
 import software.amazon.q.jetbrains.services.telemetry.TelemetryService
 import software.amazon.q.jetbrains.utils.notify
@@ -55,10 +62,15 @@ import software.aws.toolkits.jetbrains.services.codewhisperer.customization.Code
 import software.aws.toolkits.jetbrains.services.codewhisperer.customization.CodeWhispererModelConfigurator
 import software.aws.toolkits.jetbrains.settings.CodeWhispererSettings
 import java.util.Base64
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.logging.Handler
+import java.util.logging.Level
+import java.util.logging.LogRecord
 import kotlin.random.Random
 import kotlin.random.nextInt
 
 private const val NOTIFICATION_UTILS = "software.amazon.q.jetbrains.utils.NotificationUtilsKt"
+private const val TOOLKIT_AUTH_MANAGER = "software.amazon.q.jetbrains.core.credentials.ToolkitAuthManagerKt"
 
 @ExtendWith(ApplicationExtension::class)
 class AmazonQLanguageClientImplTest {
@@ -545,6 +557,78 @@ class AmazonQLanguageClientImplTest {
         }
     }
 
+    @Test
+    fun `showDocument opens an external https uri in the browser`() {
+        mockkStatic(BrowserUtil::class)
+        try {
+            every { BrowserUtil.open(any()) } just Runs
+
+            val result = sut.showDocument(externalDocument("https://example.com/docs"))
+
+            assertThat(result).isCompletedWithValueMatching { it.isSuccess }
+            verify(exactly = 1) { BrowserUtil.open("https://example.com/docs") }
+        } finally {
+            unmockkStatic(BrowserUtil::class)
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource("file:///etc/hosts, file", "myapp://open?item=1, myapp", "docs/page.html, none")
+    fun `showDocument does not open an external uri that is not a web url and logs only its scheme`(uri: String, scheme: String) {
+        mockkStatic(BrowserUtil::class)
+        try {
+            every { BrowserUtil.open(any()) } just Runs
+
+            val warnings = warningsLoggedDuring {
+                val result = sut.showDocument(externalDocument(uri))
+                assertThat(result).isCompletedWithValueMatching { !it.isSuccess }
+            }
+
+            verify(exactly = 0) { BrowserUtil.open(any()) }
+            assertThat(warnings).containsExactly("Did not open an external document that is not a web URL, URI scheme: $scheme")
+        } finally {
+            unmockkStatic(BrowserUtil::class)
+        }
+    }
+
+    @Test
+    fun `showDocument logs nothing when it opens an external https uri`() {
+        mockkStatic(BrowserUtil::class)
+        try {
+            every { BrowserUtil.open(any()) } just Runs
+
+            val warnings = warningsLoggedDuring { sut.showDocument(externalDocument("https://example.com/docs")) }
+
+            assertThat(warnings).isEmpty()
+        } finally {
+            unmockkStatic(BrowserUtil::class)
+        }
+    }
+
+    private fun externalDocument(uri: String) = ShowDocumentParams(uri).apply { external = true }
+
+    // Tests run with the JUL provider of SLF4J, so the WARN lines of AmazonQLanguageClientImpl reach this JUL logger.
+    private fun warningsLoggedDuring(block: () -> Unit): List<String> {
+        val records = CopyOnWriteArrayList<LogRecord>()
+        val handler = object : Handler() {
+            override fun publish(record: LogRecord) {
+                records += record
+            }
+
+            override fun flush() {}
+
+            override fun close() {}
+        }
+        val logger = java.util.logging.Logger.getLogger(AmazonQLanguageClientImpl::class.java.name)
+        logger.addHandler(handler)
+        try {
+            block()
+        } finally {
+            logger.removeHandler(handler)
+        }
+        return records.filter { it.level == Level.WARNING }.map { it.message }
+    }
+
     private fun configurationParams(vararg attributes: String) = ConfigurationParams(
         attributes.map {
             ConfigurationItem().apply {
@@ -574,6 +658,28 @@ class AmazonQLanguageClientImplTest {
 
         // Stored verbatim: it is the service's own copy and the only thing telling the user what to do.
         assertThat(profileManager.qDevAccessBlockedMessage).isEqualTo("Visit https://kiro.dev/")
+    }
+
+    @Test
+    fun `showNotification signs out of the blocked connection without the SSO portal logout`() {
+        val profileManager = spyk(QRegionProfileManager())
+        mockkObject(QRegionProfileManager)
+        every { QRegionProfileManager.getInstance() } returns profileManager
+        val mockConnectionManager = mockk<ToolkitConnectionManager>()
+        every { project.service<ToolkitConnectionManager>() } returns mockConnectionManager
+        val mockConnection = mockk<AwsBearerTokenConnection>(relaxed = true)
+        every { mockConnectionManager.activeConnectionForFeature(QConnection.getInstance()) } returns mockConnection
+        mockkStatic(TOOLKIT_AUTH_MANAGER)
+        try {
+            every { logoutFromSsoConnection(any(), any(), any(), any()) } just Runs
+
+            sut.showNotification(blockedNotification(routedId("qDevPluginAccessBlocked"), "Visit https://kiro.dev/"))
+
+            // The sign-out is posted to the EDT, so it can finish after showNotification returns.
+            verify(exactly = 1, timeout = 5_000) { logoutFromSsoConnection(project, mockConnection, false, any()) }
+        } finally {
+            unmockkStatic(TOOLKIT_AUTH_MANAGER)
+        }
     }
 
     @Test

@@ -4,7 +4,6 @@
 package software.aws.toolkits.jetbrains.services.codewhisperer.codescan
 
 import com.intellij.icons.AllIcons
-import com.intellij.ide.BrowserUtil
 import com.intellij.ide.ui.laf.darcula.ui.DarculaButtonUI
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.runInEdt
@@ -19,6 +18,7 @@ import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.context.C
 import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.utils.additionBackgroundColor
 import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.utils.additionForegroundColor
 import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.utils.applyFix
+import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.utils.browseIssueLink
 import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.utils.checkFileStillExists
 import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.utils.codeBlockBackgroundColor
 import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.utils.codeBlockBorderColor
@@ -107,7 +107,7 @@ internal class CodeWhispererCodeScanIssueDetailsPanel(
                         }
                     }
                     else -> {
-                        BrowserUtil.browse(he.url)
+                        browseIssueLink(he.url, project)
                     }
                 }
             }

@@ -3,7 +3,6 @@
 
 package software.aws.toolkits.jetbrains.services.amazonq
 
-import com.intellij.ide.BrowserUtil
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.openapi.actionSystem.DataContext
@@ -40,6 +39,7 @@ import software.amazon.q.jetbrains.core.webview.BrowserState
 import software.amazon.q.jetbrains.core.webview.LocalAssetJBCefRequestHandler
 import software.amazon.q.jetbrains.core.webview.LoginBrowser
 import software.amazon.q.jetbrains.isDeveloperMode
+import software.amazon.q.jetbrains.utils.browseIfWebUrl
 import software.amazon.q.jetbrains.utils.isQConnected
 import software.amazon.q.jetbrains.utils.isQExpired
 import software.amazon.q.jetbrains.utils.isQWebviewsAvailable
@@ -56,7 +56,6 @@ import software.aws.toolkits.telemetry.Telemetry
 import software.aws.toolkits.telemetry.UiTelemetry
 import software.aws.toolkits.telemetry.WebviewTelemetry
 import java.awt.event.ActionListener
-import java.net.URI
 import javax.swing.JButton
 import javax.swing.JComponent
 
@@ -255,7 +254,7 @@ class QWebviewBrowser(val project: Project, private val parentDisposable: Dispos
             }
 
             is BrowserMessage.OpenUrl -> {
-                BrowserUtil.browse(URI(message.externalLink))
+                browseIfWebUrl(message.externalLink, project)
             }
         }
     }

@@ -5,7 +5,6 @@ package software.aws.toolkits.jetbrains.services.codewhisperer.service
 
 import com.intellij.codeInsight.hint.HintManager
 import com.intellij.openapi.Disposable
-import com.intellij.openapi.application.ApplicationInfo
 import com.intellij.openapi.application.ReadAction
 import com.intellij.openapi.application.runInEdt
 import com.intellij.openapi.application.runReadAction
@@ -35,7 +34,6 @@ import software.amazon.awssdk.services.codewhispererruntime.model.CodeWhispererR
 import software.amazon.awssdk.services.codewhispererruntime.model.ThrottlingException
 import software.amazon.q.core.utils.debug
 import software.amazon.q.core.utils.getLogger
-import software.amazon.q.core.utils.info
 import software.amazon.q.jetbrains.core.coroutines.getCoroutineBgContext
 import software.amazon.q.jetbrains.core.coroutines.projectCoroutineScope
 import software.amazon.q.jetbrains.core.credentials.ToolkitConnection
@@ -594,20 +592,14 @@ class CodeWhispererServiceNew(private val cs: CoroutineScope) : Disposable {
         latency: Double?,
         exceptionType: String?,
     ) {
-        val recommendationLogs = completions?.items?.map { it.insertText.trimEnd() }
-            ?.reduceIndexedOrNull { index, acc, recommendation -> "$acc\n[${index + 1}]\n$recommendation" }
-        LOG.info {
-            "SessionId: ${responseContext.sessionId}, " +
-                "Jetbrains IDE: ${ApplicationInfo.getInstance().fullApplicationName}, " +
-                "IDE version: ${ApplicationInfo.getInstance().apiVersion}, " +
-                "Filename: ${requestContext.fileContextInfo.filename}, " +
-                "Left context of current line: ${requestContext.fileContextInfo.caretContext.leftContextOnCurrentLine}, " +
-                "Cursor line: ${requestContext.caretPosition.line}, " +
-                "Caret offset: ${requestContext.caretPosition.offset}, " +
-                latency?.let { "Latency: $latency, " }.orEmpty() +
-                exceptionType?.let { "Exception Type: $it, " }.orEmpty() +
-                "Recommendations: \n${recommendationLogs ?: "None"}"
-        }
+        LOG.logInlineCompletionInvocation(
+            responseContext.sessionId,
+            requestContext.fileContextInfo,
+            requestContext.caretPosition,
+            completions,
+            latency,
+            exceptionType,
+        )
     }
 
     fun canDoInvocation(editor: Editor, type: CodewhispererTriggerType): Boolean {

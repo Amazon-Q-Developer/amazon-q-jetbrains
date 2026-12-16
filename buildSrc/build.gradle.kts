@@ -31,9 +31,12 @@ dependencies {
     implementation(libs.jgit)
 
     testImplementation(libs.assertj)
+    testImplementation(platform(libs.junit5.bom))
+    testImplementation(libs.junit5.jupiter)
     testImplementation(libs.junit4)
     testImplementation(libs.bundles.mockito)
     testImplementation(gradleTestKit())
+    testRuntimeOnly(libs.junit.platform.launcher)
 }
 
 tasks.test {

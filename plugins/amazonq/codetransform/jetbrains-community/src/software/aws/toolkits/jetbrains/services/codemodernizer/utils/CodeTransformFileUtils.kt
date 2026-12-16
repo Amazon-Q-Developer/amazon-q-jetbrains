@@ -18,7 +18,9 @@ import software.amazon.q.core.utils.exists
 import software.amazon.q.core.utils.getLogger
 import software.amazon.q.core.utils.info
 import software.amazon.q.core.utils.putNextEntry
+import software.amazon.q.core.utils.warn
 import software.amazon.q.jetbrains.core.coroutines.getCoroutineBgContext
+import software.amazon.q.jetbrains.utils.resolveZipEntryUnderRoot
 import software.aws.toolkits.jetbrains.services.codemodernizer.CodeModernizerManager.Companion.LOG
 import software.aws.toolkits.jetbrains.services.codemodernizer.constants.HIL_ARTIFACT_DIR_NAME
 import software.aws.toolkits.jetbrains.services.codemodernizer.constants.HIL_ARTIFACT_POMFOLDER_DIR_NAME
@@ -41,10 +43,15 @@ import software.aws.toolkits.jetbrains.services.codewhisperer.util.content
 import software.aws.toolkits.resources.message
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.zip.ZipFile
 import kotlin.io.path.Path
+
+// Zip entry names separate folders with '/' on every platform; some Windows archivers write '\' instead.
+private const val ZIP_ENTRY_SEPARATOR = '/'
+private const val BACKSLASH_ENTRY_SEPARATOR = '\\'
 
 fun filterOnlyParentFiles(filePaths: Set<VirtualFile>): List<VirtualFile> {
     if (filePaths.isEmpty()) return emptyList()
@@ -140,34 +147,64 @@ fun parseBuildFile(buildFile: VirtualFile?): String? {
 
 /**
  * Unzips a zip into a dir. Returns the true when successfully unzips the file pointed to by [zipFilePath] to [destDir]
+ *
+ * @throws IllegalArgumentException when [resolveZipEntryUnderRoot] rejects the name that unzipFile writes for an
+ * extracted file entry. All of those names are checked before any file is written, so nothing is extracted in that case.
  */
 fun unzipFile(zipFilePath: Path, destDir: Path, isSqlMetadata: Boolean = false, extractOnlySources: Boolean = false): Boolean {
     if (!zipFilePath.exists()) return false
     val zipFile = ZipFile(zipFilePath.toFile())
     zipFile.use { file ->
-        file.entries().asSequence()
+        val entriesToExtract = file.entries().asSequence()
             .filterNot { it.isDirectory }
-            .map { zipEntry ->
+            .mapNotNull { zipEntry ->
                 var fileName = zipEntry.name
                 if (extractOnlySources) {
                     // used to copy just the source code for client-side build
                     if (!fileName.startsWith("sources")) {
-                        return@map
+                        return@mapNotNull null
                     }
                 }
                 if (isSqlMetadata) {
                     // when manually compressing ZIP files, the files get unzipped under a subdirectory where we extract them to,
-                    // this change puts the files directly under the root of the target directory, which is what we want
-                    fileName = zipEntry.name.substringAfterLast(File.separatorChar)
+                    // this change puts the files directly under the root of the target directory, which is what we want.
+                    // Flatten on both entry separators, not on File.separatorChar, so the result is the same on every platform.
+                    fileName = zipEntry.name.substringAfterLast(ZIP_ENTRY_SEPARATOR).substringAfterLast(BACKSLASH_ENTRY_SEPARATOR)
+                    if (fileName.isEmpty()) {
+                        // a folder entry written with '\', which ZipEntry.isDirectory does not recognize, or an empty name
+                        return@mapNotNull null
+                    }
                 }
-                val destPath = destDir.resolve(fileName)
-                destPath.createParentDirectories()
-                FileOutputStream(destPath.toFile()).use { targetFile ->
-                    zipFile.getInputStream(zipEntry).copyTo(targetFile)
-                }
+                zipEntry to resolveZipEntryUnderRoot(destDir, fileName)
             }.toList()
+        entriesToExtract.forEach { (zipEntry, destPath) ->
+            destPath.createParentDirectories()
+            FileOutputStream(destPath.toFile()).use { targetFile ->
+                file.getInputStream(zipEntry).copyTo(targetFile)
+            }
+        }
     }
     return true
+}
+
+/**
+ * Extracts the SQL metadata zip at [zipPath] into [destDir] and returns its `.sct` file. Returns null when the zip has
+ * no `.sct` file, when [unzipFile] rejects one of its entries (nothing is extracted in that case), when the file
+ * cannot be read as a zip, or when writing an extracted file fails.
+ */
+fun extractSctMetadataFile(zipPath: Path, destDir: File): File? {
+    try {
+        unzipFile(zipPath, destDir.toPath(), isSqlMetadata = true)
+    } catch (e: IllegalArgumentException) {
+        getLogger<CodeTransformChatController>().warn { "Could not extract the SQL metadata zip: ${e.message}" }
+        return null
+    } catch (e: IOException) {
+        // The user can select any file, for example one that is not a zip or a truncated zip. The exception message
+        // can contain a path built from an entry name, so log only the exception type.
+        getLogger<CodeTransformChatController>().warn { "Could not extract the SQL metadata zip: ${e.javaClass.name}" }
+        return null
+    }
+    return destDir.listFiles { file -> file.name.endsWith(".sct") }?.firstOrNull()
 }
 
 suspend fun zipToPath(byteArrayList: List<ByteArray>, outputDirPath: Path? = null): Pair<Path, Int> {

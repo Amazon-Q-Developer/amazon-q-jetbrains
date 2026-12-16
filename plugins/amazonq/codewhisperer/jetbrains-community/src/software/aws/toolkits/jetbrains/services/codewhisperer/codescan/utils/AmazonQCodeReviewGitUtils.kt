@@ -61,8 +61,8 @@ object AmazonQCodeReviewGitUtils {
 
         val parameters = when {
             relativeFilePath == null -> arrayOf("diff", "HEAD") + prefixes
-            newFile == true -> arrayOf("diff", "--no-index", *prefixes, ref, relativeFilePath)
-            else -> arrayOf("diff", "HEAD", *prefixes, relativeFilePath)
+            newFile == true -> arrayOf("diff", "--no-index", *prefixes, "--", ref, relativeFilePath)
+            else -> arrayOf("diff", "HEAD", *prefixes, "--", relativeFilePath)
         }
 
         val (output, error) = executeGitCommand(File(root.path), *parameters)

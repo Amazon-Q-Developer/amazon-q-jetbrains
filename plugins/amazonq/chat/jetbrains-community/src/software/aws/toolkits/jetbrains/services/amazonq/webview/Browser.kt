@@ -160,6 +160,9 @@ internal object ChatWebviewPage {
         val scriptNonce = createScriptNonce()
         val contentPolicy = "script-src ${scriptFiles.sources.joinToString(" ")} 'nonce-$scriptNonce'; object-src 'none'; base-uri 'none'"
 
+        // AmazonQPanel calls the window.handleNativeDrop, handleNativeNotify and setDragAndDropVisible handlers below with
+        // arguments encoded by webviewFunctionCall (WebviewFunctionCall.kt), so each handler must keep its JSON.parse.
+        // Call any new handler that takes data through webviewFunctionCall too.
         // https://github.com/highlightjs/highlight.js/issues/1387
         // language=HTML
         val jsScripts = """

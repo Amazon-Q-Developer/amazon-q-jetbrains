@@ -3,8 +3,14 @@
 
 package software.aws.toolkits.jetbrains.services.amazonq.lsp.artifacts
 
+import com.intellij.openapi.util.SystemInfo
 import com.intellij.testFramework.utils.io.createDirectory
+import io.mockk.every
+import io.mockk.mockkStatic
+import io.mockk.unmockkStatic
 import org.assertj.core.api.Assertions.assertThat
+import org.assertj.core.api.Assertions.assertThatThrownBy
+import org.assertj.core.api.Assertions.catchThrowable
 import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
@@ -13,6 +19,7 @@ import software.amazon.q.core.utils.hasPosixFilePermissions
 import software.amazon.q.core.utils.putNextEntry
 import software.amazon.q.core.utils.test.assertPosixPermissions
 import software.amazon.q.core.utils.writeText
+import software.amazon.q.jetbrains.utils.resolveZipEntryUnderRoot
 import software.amazon.q.jetbrains.utils.satisfiesKt
 import java.nio.file.FileSystems
 import java.nio.file.Files
@@ -99,5 +106,99 @@ class LspUtilsTest {
             assertPosixPermissions(target.resolve("regularFile"), "rw-r--r--")
             assertPosixPermissions(target.resolve("executableFile"), "rwxr-xr-x")
         }
+    }
+
+    @Test
+    fun `extractZipFile aborts on an entry that resolves outside the destination and writes nothing outside it`(@TempDir tempDir: Path) {
+        val source = tempDir.resolve("source").also { it.createDirectory() }
+        val target = tempDir.resolve("target").also { it.createDirectory() }
+        source.resolve("good.txt").writeText("good")
+
+        val sourceZip = tempDir.resolve("source.zip")
+        ZipOutputStream(Files.newOutputStream(sourceZip)).use { zip ->
+            zip.putNextEntry("good.txt", source.resolve("good.txt"))
+            // An entry name that resolves outside the extraction directory.
+            zip.putNextEntry("../outside.txt", source.resolve("good.txt"))
+        }
+
+        // Extraction aborts rather than writing outside the target. On current runtimes the JDK zip
+        // filesystem rejects the `..` entry name itself (resolveZipEntryUnderRoot is the containment check
+        // for the entry shapes and older runtimes where zipfs does not); either way nothing is written outside the target.
+        // `tempDir` is the target's parent, i.e. where `../outside.txt` would land.
+        assertThatThrownBy { extractZipFile(sourceZip, target) }
+            .isInstanceOf(LspException::class.java)
+        assertThat(tempDir.resolve("outside.txt")).doesNotExist()
+    }
+
+    @Test
+    fun `extractZipFile passes on the containment error code for an entry name that is not a valid path`(@TempDir tempDir: Path) {
+        val source = tempDir.resolve("source").also { it.createDirectory() }
+        val target = tempDir.resolve("target").also { it.createDirectory() }
+        source.resolve("good.txt").writeText("good")
+
+        val sourceZip = tempDir.resolve("source.zip")
+        ZipOutputStream(Files.newOutputStream(sourceZip)).use { zip ->
+            zip.putNextEntry("a\u0000b.txt", source.resolve("good.txt"))
+        }
+
+        // The zip file system walks this name on every platform, so the containment check is what rejects it, and
+        // extractZipFile must report that rejection with its own error code instead of wrapping it as UNZIP_FAILED.
+        val error = catchThrowable { extractZipFile(sourceZip, target) }
+        assertThat(error).isInstanceOf(LspException::class.java)
+        assertThat(error.toString()).isEqualTo("LSP Error [UNZIP_ENTRY_OUTSIDE_DESTINATION]: Zip entry '/ab.txt' is not a valid path")
+    }
+
+    @Test
+    fun `extractZipFile reports an entry that resolves outside the destination with the containment error code`(@TempDir tempDir: Path) {
+        val source = tempDir.resolve("source").also { it.createDirectory() }
+        val target = tempDir.resolve("target").also { it.createDirectory() }
+        source.resolve("good.txt").writeText("good")
+
+        val sourceZip = tempDir.resolve("source.zip")
+        ZipOutputStream(Files.newOutputStream(sourceZip)).use { zip ->
+            zip.putNextEntry("good.txt", source.resolve("good.txt"))
+        }
+
+        // On current runtimes the zip file system rejects `..` names when it opens the archive, so the shared check
+        // is stubbed to reject this entry the way it rejects a name outside the destination.
+        mockkStatic(::resolveZipEntryUnderRoot)
+        try {
+            every { resolveZipEntryUnderRoot(any(), any()) } throws
+                IllegalArgumentException("Zip entry '/good.txt' resolves outside the extraction directory")
+
+            val error = catchThrowable { extractZipFile(sourceZip, target) }
+            assertThat(error).isInstanceOf(LspException::class.java)
+            assertThat(error.toString())
+                .isEqualTo("LSP Error [UNZIP_ENTRY_OUTSIDE_DESTINATION]: Zip entry '/good.txt' resolves outside the extraction directory")
+        } finally {
+            unmockkStatic(::resolveZipEntryUnderRoot)
+        }
+        assertThat(target.resolve("good.txt")).doesNotExist()
+    }
+
+    @Test
+    fun `extractZipFile keeps a backslash entry name inside the destination`(@TempDir tempDir: Path) {
+        val source = tempDir.resolve("source").also { it.createDirectory() }
+        val target = tempDir.resolve("target").also { it.createDirectory() }
+        source.resolve("good.txt").writeText("good")
+
+        val sourceZip = tempDir.resolve("source.zip")
+        ZipOutputStream(Files.newOutputStream(sourceZip)).use { zip ->
+            zip.putNextEntry("good.txt", source.resolve("good.txt"))
+            zip.putNextEntry("..\\outside.txt", source.resolve("good.txt"))
+        }
+
+        if (SystemInfo.isWindows) {
+            // The zip file system accepts this name, so the containment check is what stops the extraction.
+            // extractZipFile must report the check's message with its own error code.
+            assertThatThrownBy { extractZipFile(sourceZip, target) }
+                .isInstanceOf(LspException::class.java)
+                .hasMessageContaining("resolves outside the extraction directory")
+                .hasToString("LSP Error [UNZIP_ENTRY_OUTSIDE_DESTINATION]: Zip entry '/..\\outside.txt' resolves outside the extraction directory")
+        } else {
+            extractZipFile(sourceZip, target)
+            assertThat(target.resolve("..\\outside.txt")).hasContent("good")
+        }
+        assertThat(tempDir.resolve("outside.txt")).doesNotExist()
     }
 }

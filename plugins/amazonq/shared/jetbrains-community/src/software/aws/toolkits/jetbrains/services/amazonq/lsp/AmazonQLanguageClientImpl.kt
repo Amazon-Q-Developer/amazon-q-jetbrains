@@ -51,7 +51,9 @@ import software.amazon.q.jetbrains.core.credentials.logoutFromSsoConnection
 import software.amazon.q.jetbrains.core.credentials.pinning.QConnection
 import software.amazon.q.jetbrains.services.telemetry.TelemetryService
 import software.amazon.q.jetbrains.utils.getCleanedContent
+import software.amazon.q.jetbrains.utils.isWebUrl
 import software.amazon.q.jetbrains.utils.notify
+import software.amazon.q.jetbrains.utils.uriSchemeOrNull
 import software.aws.toolkits.jetbrains.services.amazonq.lsp.flareChat.ChatCommunicationManager
 import software.aws.toolkits.jetbrains.services.amazonq.lsp.flareChat.FlareUiMessage
 import software.aws.toolkits.jetbrains.services.amazonq.lsp.model.aws.LSPAny
@@ -190,6 +192,10 @@ class AmazonQLanguageClientImpl(private val project: Project) : AmazonQLanguageC
             }
 
             if (params.external == true) {
+                if (!isWebUrl(params.uri)) {
+                    LOG.warn { "Did not open an external document that is not a web URL, URI scheme: ${uriSchemeOrNull(params.uri) ?: "none"}" }
+                    return CompletableFuture.completedFuture(ShowDocumentResult(false))
+                }
                 BrowserUtil.open(params.uri)
                 return CompletableFuture.completedFuture(ShowDocumentResult(true))
             }
@@ -448,8 +454,9 @@ class AmazonQLanguageClientImpl(private val project: Project) : AmazonQLanguageC
                 // Deliberately not SsoLogoutAction: it is a user-facing action, so it emits a
                 // "signOut" UI-click metric that would misattribute this to the user, and for
                 // profile-managed IdC connections it opens a confirmation dialog. Neither fits a
-                // sign-out the service has forced. This is the same work that action performs.
-                logoutFromSsoConnection(project, connectionToSignOut)
+                // sign-out the service has forced. This is the same work that action performs, except
+                // that it sends no SSO portal Logout call: the user did not start this sign-out.
+                logoutFromSsoConnection(project, connectionToSignOut, sendPortalLogout = false)
                 ApplicationManager.getApplication().messageBus
                     .syncPublisher(ToolkitConnectionManagerListener.TOPIC)
                     .activeConnectionChanged(null)

@@ -3,9 +3,9 @@
 
 package software.aws.toolkits.jetbrains.services.amazonqCodeScan.controller
 
-import com.intellij.ide.BrowserUtil
 import software.amazon.q.core.utils.debug
 import software.amazon.q.core.utils.getLogger
+import software.amazon.q.jetbrains.utils.browseIfWebUrl
 import software.aws.toolkits.jetbrains.services.amazonq.apps.AmazonQAppInitContext
 import software.aws.toolkits.jetbrains.services.amazonq.auth.AuthController
 import software.aws.toolkits.jetbrains.services.amazonqCodeScan.FEATURE_NAME
@@ -109,7 +109,7 @@ class CodeScanChatController(
     }
 
     override suspend fun processResponseBodyLinkClicked(message: IncomingCodeScanMessage.ResponseBodyLinkClicked) {
-        BrowserUtil.browse(message.link)
+        browseIfWebUrl(message.link, context.project)
     }
 
     override suspend fun processCodeScanCommand(message: CodeScanActionMessage) {

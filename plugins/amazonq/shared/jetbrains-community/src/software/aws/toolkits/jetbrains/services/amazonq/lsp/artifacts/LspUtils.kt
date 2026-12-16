@@ -12,6 +12,7 @@ import software.amazon.q.core.utils.ZIP_PROPERTY_POSIX
 import software.amazon.q.core.utils.createParentDirectories
 import software.amazon.q.core.utils.exists
 import software.amazon.q.core.utils.hasPosixFilePermissions
+import software.amazon.q.jetbrains.utils.resolveZipEntryUnderRoot
 import java.io.FileNotFoundException
 import java.net.URI
 import java.nio.file.FileSystems
@@ -76,6 +77,12 @@ fun moveFilesFromSourceToDestination(sourceDir: Path, targetDir: Path) {
     }
 }
 
+/**
+ * Extracts the file entries of the zip at [zipFilePath] under [destDir]. Throws [FileNotFoundException] when the zip
+ * does not exist, [LspException] with UNZIP_ENTRY_OUTSIDE_DESTINATION when [resolveZipEntryUnderRoot] rejects an entry
+ * name, and [LspException] with UNZIP_FAILED for other failures. On current runtimes the JDK zip file system already
+ * rejects entry names with `.` or `..` elements when it opens the archive, which is reported as UNZIP_FAILED.
+ */
 fun extractZipFile(zipFilePath: Path, destDir: Path) {
     if (!zipFilePath.exists()) {
         throw FileNotFoundException("Zip file not found: $zipFilePath")
@@ -91,12 +98,18 @@ fun extractZipFile(zipFilePath: Path, destDir: Path) {
                 paths
                     .filter { !it.isDirectory() }
                     .forEach { zipEntry ->
-                        val destPath = Paths.get(destDir.toString(), zipEntry.toString())
+                        val destPath = try {
+                            resolveZipEntryUnderRoot(destDir, zipEntry.toString())
+                        } catch (e: IllegalArgumentException) {
+                            throw LspException(e.message.orEmpty(), LspException.ErrorCode.UNZIP_ENTRY_OUTSIDE_DESTINATION)
+                        }
                         destPath.createParentDirectories()
                         Files.copy(zipEntry, destPath, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.COPY_ATTRIBUTES)
                     }
             }
         }
+    } catch (e: LspException) {
+        throw e
     } catch (e: Exception) {
         throw LspException("Failed to extract zip file: ${e.message}", LspException.ErrorCode.UNZIP_FAILED, cause = e)
     }
