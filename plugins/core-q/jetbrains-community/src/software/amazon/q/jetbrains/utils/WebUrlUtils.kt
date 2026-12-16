@@ -14,9 +14,10 @@ import java.net.URISyntaxException
 private val LOG = LoggerFactory.getLogger("software.amazon.q.jetbrains.utils.WebUrlUtils")
 
 /**
- * Returns true only when [url] parses as an absolute `http` or `https` URI (any case) with a host name.
- * The host name does not need to be one that [URI] can read, so `https://build_server/docs` is accepted.
- * `mailto:` and every other scheme are not web URLs, on purpose.
+ * Returns true only when [url] parses as an absolute `http` or `https` URI (any case) with a host name and with no
+ * user information in its authority, so `https://name@example.com/docs` is refused. The host name does not need to be
+ * one that [URI] can read, so `https://build_server/docs` is accepted. `mailto:` and every other scheme are not web
+ * URLs, on purpose.
  */
 fun isWebUrl(url: String?): Boolean {
     if (url.isNullOrBlank()) return false
@@ -26,13 +27,16 @@ fun isWebUrl(url: String?): Boolean {
         return false
     }
     val isHttpScheme = uri.scheme.equals("http", ignoreCase = true) || uri.scheme.equals("https", ignoreCase = true)
-    return isHttpScheme && hasHostName(uri)
+    return isHttpScheme && !hasUserInfo(uri) && hasHostName(uri)
 }
 
+// A browser reads the part of an authority before its last '@' as user information, also where URI does not.
+private fun hasUserInfo(uri: URI): Boolean = uri.rawAuthority.orEmpty().contains('@')
+
 // URI leaves the host null for an authority such as "build_server", which is not a valid host name, so in that case
-// the host name is read from the authority without its user information and port.
+// the host name is read from the authority without its port.
 private fun hasHostName(uri: URI): Boolean =
-    !uri.host.isNullOrBlank() || uri.rawAuthority.orEmpty().substringAfterLast('@').substringBefore(':').isNotBlank()
+    !uri.host.isNullOrBlank() || uri.rawAuthority.orEmpty().substringBefore(':').isNotBlank()
 
 /**
  * Opens [url] in the browser and returns true when [isWebUrl] accepts it. Otherwise opens nothing and returns false.

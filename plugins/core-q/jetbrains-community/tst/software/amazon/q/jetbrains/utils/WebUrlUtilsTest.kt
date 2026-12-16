@@ -44,6 +44,8 @@ class WebUrlUtilsTest {
             "Https://example.com/docs",
             "https://example.com/search?q=amazon+q&page=2#results",
             "https://example.com:8443/docs",
+            "https://example.com/users/@me",
+            "https://example.com/share?to=someone@example.com",
         ]
     )
     fun `isWebUrl accepts http and https urls that have a host`(url: String) {
@@ -56,7 +58,6 @@ class WebUrlUtilsTest {
             "https://build_server/docs",
             "http://build_server:8080/docs",
             "https://my_host.example.com/x",
-            "https://user@build_server/docs",
         ]
     )
     fun `isWebUrl accepts http and https urls whose host name is not one that URI can read`(url: String) {
@@ -64,8 +65,25 @@ class WebUrlUtilsTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = ["https://:443/docs", "https://@/x", "https://user@:8080/x", "http://user:secret@/x"])
+    @ValueSource(strings = ["https://:443/docs", "http://:8080/x"])
     fun `isWebUrl rejects http and https urls whose authority has no host name`(url: String) {
+        assertThat(isWebUrl(url)).isFalse()
+    }
+
+    @ParameterizedTest
+    @ValueSource(
+        strings = [
+            "https://docs.example.com@other.example/signin",
+            "https://user@example.com/docs",
+            "http://user:secret@example.com/",
+            "https://@example.com/docs",
+            "https://user@build_server/docs",
+            "https://@/x",
+            "https://user@:8080/x",
+            "http://user:secret@/x",
+        ]
+    )
+    fun `isWebUrl rejects http and https urls whose authority has user information`(url: String) {
         assertThat(isWebUrl(url)).isFalse()
     }
 
@@ -132,6 +150,7 @@ class WebUrlUtilsTest {
         "mailto:private@example.com, mailto",
         "myapp://open?item=private-item, myapp",
         "https:///private-page, https",
+        "https://docs.example.com@other.example/private-page, https",
         "docs/private-page.html, none",
         "https://exa mple.com/private-page, none",
     )

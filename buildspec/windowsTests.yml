@@ -20,8 +20,12 @@ phases:
         if(-Not($Env:CODE_COV_TOKEN -eq $null)) {
             [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12;
             Invoke-WebRequest -Uri "https://uploader.codecov.io/$Env:CODECOV_UPLOADER_VERSION/windows/codecov.exe" -Outfile codecov.exe
-            if ((Get-FileHash codecov.exe -Algorithm SHA256).Hash -ne $Env:CODECOV_UPLOADER_SHA256) {
-                Remove-Item codecov.exe
+            if (Test-Path codecov.exe) {
+                $codecovSha256 = (Get-FileHash codecov.exe -Algorithm SHA256).Hash
+                if ($codecovSha256 -ne $Env:CODECOV_UPLOADER_SHA256) {
+                    Remove-Item codecov.exe -ErrorAction Stop
+                    Write-Host "Removed codecov.exe: its SHA-256 $codecovSha256 does not match CODECOV_UPLOADER_SHA256 $Env:CODECOV_UPLOADER_SHA256"
+                }
             }
         }
       - dotnet --list-sdks
@@ -73,6 +77,8 @@ phases:
             --flags unittest `
             -f "build/reports/jacoco/coverageReport/coverageReport.xml" `
             -c $Env:CODEBUILD_RESOLVED_SOURCE_VERSION
+        } elseif (-Not($Env:CODEBUILD_BUILD_SUCCEEDING -eq "0" -Or $Env:CODE_COV_TOKEN -eq $null)) {
+          Write-Host "Skipped the coverage upload: codecov.exe is not present"
         }
 
 reports:
