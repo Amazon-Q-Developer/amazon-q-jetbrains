@@ -302,7 +302,7 @@ class BrowserConnectorTest : AmazonQTestBase() {
     }
 
     @Test
-    fun `parseFindingsMessages should skip files outside the project content roots`() {
+    fun `parseFindingsMessages skips files outside the project content roots and tells the user`() {
         val projectDir = tempFolder.newFolder("project").toPath().toRealPath()
 
         withContentRoots(listOf(projectDir)) { browserConnector.parseFindingsMessages(findingsMessageForTempFile()) }
@@ -313,7 +313,11 @@ class BrowserConnectorTest : AmazonQTestBase() {
             any(),
             eq(CodeWhispererConstants.CodeAnalysisScope.AGENTIC)
         )
-        assertThat(notificationListener.notifications).isEmpty()
+        // The one dropped entry holds two issues, and both are counted.
+        assertThat(notificationListener.notifications.map { it.content }).containsExactly(
+            message("codewhisperer.codescan.issues_not_shown_outside_project", 2)
+        )
+        assertThat(notificationListener.notifications.single().content).contains("2 code issues because their files are")
     }
 
     @Test

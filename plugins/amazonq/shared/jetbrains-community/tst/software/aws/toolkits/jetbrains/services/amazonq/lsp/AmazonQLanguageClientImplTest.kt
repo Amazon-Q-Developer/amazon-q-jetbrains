@@ -49,6 +49,7 @@ import software.amazon.q.core.telemetry.MetricEvent
 import software.amazon.q.core.utils.test.aString
 import software.amazon.q.jetbrains.core.credentials.AwsBearerTokenConnection
 import software.amazon.q.jetbrains.core.credentials.ToolkitConnectionManager
+import software.amazon.q.jetbrains.core.credentials.logoutFromSsoConnection
 import software.amazon.q.jetbrains.core.credentials.pinning.QConnection
 import software.amazon.q.jetbrains.services.telemetry.TelemetryService
 import software.amazon.q.jetbrains.utils.notify
@@ -69,6 +70,7 @@ import kotlin.random.Random
 import kotlin.random.nextInt
 
 private const val NOTIFICATION_UTILS = "software.amazon.q.jetbrains.utils.NotificationUtilsKt"
+private const val TOOLKIT_AUTH_MANAGER = "software.amazon.q.jetbrains.core.credentials.ToolkitAuthManagerKt"
 
 @ExtendWith(ApplicationExtension::class)
 class AmazonQLanguageClientImplTest {
@@ -656,6 +658,28 @@ class AmazonQLanguageClientImplTest {
 
         // Stored verbatim: it is the service's own copy and the only thing telling the user what to do.
         assertThat(profileManager.qDevAccessBlockedMessage).isEqualTo("Visit https://kiro.dev/")
+    }
+
+    @Test
+    fun `showNotification signs out of the blocked connection without the SSO portal logout`() {
+        val profileManager = spyk(QRegionProfileManager())
+        mockkObject(QRegionProfileManager)
+        every { QRegionProfileManager.getInstance() } returns profileManager
+        val mockConnectionManager = mockk<ToolkitConnectionManager>()
+        every { project.service<ToolkitConnectionManager>() } returns mockConnectionManager
+        val mockConnection = mockk<AwsBearerTokenConnection>(relaxed = true)
+        every { mockConnectionManager.activeConnectionForFeature(QConnection.getInstance()) } returns mockConnection
+        mockkStatic(TOOLKIT_AUTH_MANAGER)
+        try {
+            every { logoutFromSsoConnection(any(), any(), any(), any()) } just Runs
+
+            sut.showNotification(blockedNotification(routedId("qDevPluginAccessBlocked"), "Visit https://kiro.dev/"))
+
+            // The sign-out is posted to the EDT, so it can finish after showNotification returns.
+            verify(exactly = 1, timeout = 5_000) { logoutFromSsoConnection(project, mockConnection, false, any()) }
+        } finally {
+            unmockkStatic(TOOLKIT_AUTH_MANAGER)
+        }
     }
 
     @Test

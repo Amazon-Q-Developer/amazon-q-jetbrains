@@ -456,11 +456,25 @@ class CodeWhispererCodeScanTest : CodeWhispererCodeScanTestBase(PythonCodeInsigh
     }
 
     @Test
-    fun `a project review does not notify when a resolved content root leaves out the file`() {
+    fun `a project review tells the user when a resolved content root leaves out the file`() {
         val outside = outsideFile()
         sessionConfigSpy.stub { onGeneric { sessionConfigSpy.projectRoot }.thenReturn(checkNotNull(outside.parent)) }
 
         val res = codeScanSessionSpy.mapToCodeScanIssues(listOf(findingAt(outside.name)), project, "jobId")
+
+        assertThat(res).isEmpty()
+        assertThat(notificationListener.notifications.map { it.title to it.content }).containsExactly(
+            message("codewhisperer.codescan.scan_display") to message("codewhisperer.codescan.issues_not_shown_outside_project", 1)
+        )
+        assertThat(notificationListener.notifications.single().content).contains("1 code issue because its file is")
+    }
+
+    @Test
+    fun `an automatic file review does not notify when it drops an issue outside the project`() {
+        val review = fileReviewOf(psifile.virtualFile, initiatedByChat = false)
+
+        // The content roots resolve, and the finding's path leads out of the review root, so the issue is dropped and counted.
+        val res = review.mapToCodeScanIssues(listOf(findingAt("../outside.py")), project, "jobId")
 
         assertThat(res).isEmpty()
         assertThat(notificationListener.notifications).isEmpty()

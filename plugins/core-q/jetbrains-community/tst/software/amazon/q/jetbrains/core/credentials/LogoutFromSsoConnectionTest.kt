@@ -85,6 +85,22 @@ class LogoutFromSsoConnectionTest {
     }
 
     @Test
+    fun `sign-out with sendPortalLogout false skips the portal logout and still completes`() {
+        var callbackCount = 0
+
+        withConnection(tokenSupplier = { token }) { connection ->
+            val infoLines = infoLinesLoggedDuring {
+                runInEdtAndWait { logoutFromSsoConnection(null, connection, sendPortalLogout = false) { callbackCount++ } }
+            }
+
+            // With a provider that supports logout and holds a token, only a sign-out that requests no portal logout logs this line.
+            assertThat(infoLines).containsExactly("Skipped SSO portal logout: not requested for this sign-out")
+            assertConnectionDeleted(connection)
+            assertThat(callbackCount).isEqualTo(1)
+        }
+    }
+
+    @Test
     fun `sign-out with a token calls logout once with the token and the connection region`() {
         val logoutCalls = mutableListOf<Pair<String, String>>()
         var callbackCount = 0
@@ -105,6 +121,23 @@ class LogoutFromSsoConnectionTest {
         withConnection(tokenSupplier = { token }) { connection ->
             logoutFromSsoConnectionWith(connection, { callbackCount++ }, { _, _ -> throw IllegalStateException("logout failed") }, directExecutor)
 
+            assertConnectionDeleted(connection)
+            assertThat(callbackCount).isEqualTo(1)
+        }
+    }
+
+    @Test
+    fun `sign-out with no portal logout requested does not submit it and still completes`() {
+        val submittedTasks = mutableListOf<Runnable>()
+        var callbackCount = 0
+
+        withConnection(tokenSupplier = { token }) { connection ->
+            val infoLines = infoLinesLoggedDuring {
+                logoutFromSsoConnectionWith(connection, { callbackCount++ }, null) { submittedTasks.add(it) }
+            }
+
+            assertThat(submittedTasks).isEmpty()
+            assertThat(infoLines).containsExactly("Skipped SSO portal logout: not requested for this sign-out")
             assertConnectionDeleted(connection)
             assertThat(callbackCount).isEqualTo(1)
         }

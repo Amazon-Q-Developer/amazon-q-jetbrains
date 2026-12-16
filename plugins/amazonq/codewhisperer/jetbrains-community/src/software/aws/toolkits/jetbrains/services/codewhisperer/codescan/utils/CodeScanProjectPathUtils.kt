@@ -98,23 +98,21 @@ class OutsideProjectIssueCounter(private val realRoots: List<Path>) {
     }
 
     /**
-     * Logs [count] in one WARN line when it is above zero. The line has no path or file name, and it names the
-     * unresolved content roots as the reason when [realRoots] is empty. In that case, when [project] is not null, it
-     * also shows one warning notification with [count].
+     * Logs [count] in one WARN line when it is above zero. The line has no path or file name. It names the unresolved
+     * content roots as the reason when [realRoots] is empty, and files outside the project otherwise. When [project] is
+     * not null, it also shows one warning notification with [count] and the same reason.
      */
     fun warnIfAny(log: Logger, project: Project? = null) {
         if (count <= 0) return
-        if (realRoots.isEmpty()) {
+        val notificationText = if (realRoots.isEmpty()) {
             log.warn { "Code review issues not shown because no content root of the project could be resolved: $count" }
-            if (project != null) {
-                notifyWarn(
-                    message("codewhisperer.codescan.scan_display"),
-                    message("codewhisperer.codescan.issues_not_shown_no_content_root", count),
-                    project
-                )
-            }
+            message("codewhisperer.codescan.issues_not_shown_no_content_root", count)
         } else {
             log.warn { "Code review issues not shown because their file is outside the project: $count" }
+            message("codewhisperer.codescan.issues_not_shown_outside_project", count)
+        }
+        if (project != null) {
+            notifyWarn(message("codewhisperer.codescan.scan_display"), notificationText, project)
         }
     }
 }
