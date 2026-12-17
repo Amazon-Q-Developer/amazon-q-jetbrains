@@ -69,16 +69,16 @@ class ArtifactManagerReuseTest : BasePlatformTestCase() {
         coVerify(exactly = 1) { artifactHelper.tryDownloadLspArtifacts(any(), any(), any()) }
     }
 
-    fun testFetchArtifactDownloadsWhenAnExtractedFileDiffersFromTheCheckedArchive() = runTest {
+    fun testFetchArtifactRepairsADifferingExtractedFileAndReusesTheCheckedFolder() = runTest {
         val checkedFolder = createManifestVersionFolder("1.0.0")
         checkedFolder.resolve(EXTRACTED_FILE).writeText("changed")
         val downloadedFolder = tempDir.resolve("downloaded")
         val artifactHelper = spyk(ArtifactHelper(tempDir, 3))
         coEvery { artifactHelper.tryDownloadLspArtifacts(any(), any(), any()) } returns downloadedFolder
 
-        assertThat(ArtifactManager(manifestFetcher, artifactHelper).fetchArtifact(project)).isEqualTo(downloadedFolder)
-        coVerify(exactly = 1) { artifactHelper.tryDownloadLspArtifacts(any(), any(), any()) }
-        assertThat(checkedFolder).doesNotExist()
+        assertThat(ArtifactManager(manifestFetcher, artifactHelper).fetchArtifact(project)).isEqualTo(checkedFolder)
+        coVerify(exactly = 0) { artifactHelper.tryDownloadLspArtifacts(any(), any(), any()) }
+        assertThat(checkedFolder.resolve(EXTRACTED_FILE)).hasContent("server")
     }
 
     fun testDeleteOlderLspArtifactsDoesNotDeleteTheKeptFolderOutsideTheNewestTwo() {

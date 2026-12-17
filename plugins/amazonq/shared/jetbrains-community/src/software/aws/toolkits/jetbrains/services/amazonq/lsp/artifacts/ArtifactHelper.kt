@@ -87,9 +87,11 @@ class ArtifactHelper(private val lspArtifactsPath: Path = DEFAULT_ARTIFACT_PATH,
     }
 
     /**
-     * Returns true when the local folder for [targetVersion] holds each file in [target] contents with its manifest hash,
-     * and each file extracted from those archives matches its archive entry ([extractedZipEntriesMatch]). Otherwise
-     * deletes the folder and returns false, so the caller downloads the version again.
+     * Returns false when [target] contents is null or the local folder for [targetVersion] does not exist. Otherwise
+     * returns true when the folder holds each file in [target] contents with its manifest hash and the files extracted
+     * from each of those archives match its entries ([ensureExtractedFilesMatch], which extracts an archive again when
+     * they do not). When either check fails, deletes the folder and returns false, so the caller downloads the version
+     * again.
      */
     fun getExistingLspArtifacts(targetVersion: Version, target: VersionTarget): Boolean {
         if (target.contents == null) return false
@@ -103,11 +105,7 @@ class ArtifactHelper(private val lspArtifactsPath: Path = DEFAULT_ARTIFACT_PATH,
                 !filePath.exists() || !validateFileHash(filePath, content.hashes?.firstOrNull())
             } ?: false
         } || target.contents.any { content ->
-            content.filename?.let { filename ->
-                val matches = extractedZipEntriesMatch(localLSPPath.resolve(filename), localLSPPath)
-                if (!matches) logger.info { "Extracted LSP files at $localLSPPath do not match archive $filename" }
-                !matches
-            } ?: false
+            content.filename?.let { filename -> !ensureExtractedFilesMatch(localLSPPath.resolve(filename), localLSPPath) } ?: false
         }
 
         if (hasInvalidFiles) {
@@ -119,6 +117,27 @@ class ArtifactHelper(private val lspArtifactsPath: Path = DEFAULT_ARTIFACT_PATH,
             }
         }
         return !hasInvalidFiles
+    }
+
+    /**
+     * Returns true when the files extracted from [archive] under [folder] match its entries ([extractedZipEntriesState]).
+     * When they do not match, extracts [archive] into [folder] again, which overwrites the files of its entries, and
+     * returns true only if they match then. Returns false when the comparison is [ExtractedFilesState.UNREADABLE] or the
+     * extraction throws.
+     */
+    private fun ensureExtractedFilesMatch(archive: Path, folder: Path): Boolean = when (extractedZipEntriesState(archive, folder)) {
+        ExtractedFilesState.MATCH -> true
+        ExtractedFilesState.UNREADABLE -> false
+        ExtractedFilesState.MISMATCH -> {
+            logger.info { "Extracted LSP files at $folder do not match archive ${archive.fileName}; extracting it again" }
+            try {
+                extractZipFile(archive, folder)
+                extractedZipEntriesState(archive, folder) == ExtractedFilesState.MATCH
+            } catch (e: Exception) {
+                logger.warn(e) { "Failed to extract archive ${archive.fileName} again at $folder" }
+                false
+            }
+        }
     }
 
     @Suppress("RedundantSuspendModifier")

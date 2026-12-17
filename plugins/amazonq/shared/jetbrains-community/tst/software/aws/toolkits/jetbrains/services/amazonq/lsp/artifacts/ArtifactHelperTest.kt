@@ -16,6 +16,7 @@ import io.mockk.mockkStatic
 import io.mockk.spyk
 import io.mockk.unmockkAll
 import io.mockk.unmockkObject
+import io.mockk.verify
 import io.opentelemetry.api.common.AttributeKey
 import io.opentelemetry.context.Context
 import io.opentelemetry.sdk.trace.ReadWriteSpan
@@ -25,17 +26,20 @@ import io.opentelemetry.sdk.trace.data.SpanData
 import kotlinx.coroutines.runBlocking
 import org.assertj.core.api.Assertions.assertThat
 import org.junit.jupiter.api.AfterEach
+import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.extension.ExtendWith
 import org.junit.jupiter.api.io.TempDir
 import software.amazon.q.core.utils.putNextEntry
+import software.amazon.q.jetbrains.core.saveFileFromUrl
 import software.amazon.q.jetbrains.services.telemetry.otel.OTelService
 import software.aws.toolkits.jetbrains.services.amazonq.lsp.artifacts.ArtifactManager.SupportedManifestVersionRange
 import software.aws.toolkits.jetbrains.services.cwc.controller.chat.telemetry.getStartUrl
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import kotlin.io.path.deleteExisting
 import kotlin.io.path.writeText
@@ -167,11 +171,12 @@ class ArtifactHelperTest {
 
         assertThat(result).isTrue()
         assertThat(serverZipPath.toFile().exists()).isTrue()
+        verify(exactly = 0) { extractZipFile(any(), any()) }
         version1Dir.toFile().deleteRecursively()
     }
 
     @Test
-    fun `getExistingLspArtifacts should return false and delete the folder when an extracted file differs from its archive entry`() {
+    fun `getExistingLspArtifacts should extract the archive again and return true when an extracted file differs from its archive entry`() {
         val version1Dir = tempDir.resolve("1.0.0").apply { toFile().mkdirs() }
         createExtractedServerZip(version1Dir)
         version1Dir.resolve(EXTRACTED_FILE).writeText("changed")
@@ -179,12 +184,14 @@ class ArtifactHelperTest {
         mockkStatic("software.aws.toolkits.jetbrains.services.amazonq.lsp.artifacts.LspUtilsKt")
         every { generateSHA384Hash(any()) } returns "1234"
 
-        assertThat(artifactHelper.getExistingLspArtifacts(Version(serverVersion = "1.0.0"), VersionTarget(contents = contents))).isFalse()
-        assertThat(version1Dir).doesNotExist()
+        assertThat(artifactHelper.getExistingLspArtifacts(Version(serverVersion = "1.0.0"), VersionTarget(contents = contents))).isTrue()
+        assertThat(version1Dir.resolve("server.zip")).exists()
+        assertThat(version1Dir.resolve(EXTRACTED_FILE)).hasContent("server")
+        verify(exactly = 1) { extractZipFile(any(), any()) }
     }
 
     @Test
-    fun `getExistingLspArtifacts should return false and delete the folder when an extracted file is missing`() {
+    fun `getExistingLspArtifacts should extract the archive again and return true when an extracted file is missing`() {
         val version1Dir = tempDir.resolve("1.0.0").apply { toFile().mkdirs() }
         createExtractedServerZip(version1Dir)
         version1Dir.resolve(EXTRACTED_FILE).deleteExisting()
@@ -192,8 +199,114 @@ class ArtifactHelperTest {
         mockkStatic("software.aws.toolkits.jetbrains.services.amazonq.lsp.artifacts.LspUtilsKt")
         every { generateSHA384Hash(any()) } returns "1234"
 
+        assertThat(artifactHelper.getExistingLspArtifacts(Version(serverVersion = "1.0.0"), VersionTarget(contents = contents))).isTrue()
+        assertThat(version1Dir.resolve("server.zip")).exists()
+        assertThat(version1Dir.resolve(EXTRACTED_FILE)).hasContent("server")
+    }
+
+    @Test
+    fun `getExistingLspArtifacts should replace an extracted file that is a symbolic link with the archive entry`() {
+        val version1Dir = tempDir.resolve("1.0.0").apply { toFile().mkdirs() }
+        createExtractedServerZip(version1Dir)
+        val extractedFile = version1Dir.resolve(EXTRACTED_FILE)
+        val linkTarget = tempDir.resolve("link-target").apply { writeText("other") }
+        extractedFile.deleteExisting()
+        try {
+            Files.createSymbolicLink(extractedFile, linkTarget)
+        } catch (e: Exception) {
+            assumeTrue(false, "symbolic links cannot be created here: $e")
+        }
+
+        mockkStatic("software.aws.toolkits.jetbrains.services.amazonq.lsp.artifacts.LspUtilsKt")
+        every { generateSHA384Hash(any()) } returns "1234"
+
+        assertThat(artifactHelper.getExistingLspArtifacts(Version(serverVersion = "1.0.0"), VersionTarget(contents = contents))).isTrue()
+        assertThat(extractedFile).isRegularFile().hasContent("server")
+        assertThat(Files.isSymbolicLink(extractedFile)).isFalse()
+        assertThat(linkTarget).hasContent("other")
+    }
+
+    @Test
+    fun `getExistingLspArtifacts should return false and delete the folder when the extracted files still differ after extracting again`() {
+        val version1Dir = tempDir.resolve("1.0.0").apply { toFile().mkdirs() }
+        createExtractedServerZip(version1Dir)
+        version1Dir.resolve(EXTRACTED_FILE).writeText("changed")
+
+        mockkStatic("software.aws.toolkits.jetbrains.services.amazonq.lsp.artifacts.LspUtilsKt")
+        every { generateSHA384Hash(any()) } returns "1234"
+        every { extractZipFile(any(), any()) } just Runs
+
         assertThat(artifactHelper.getExistingLspArtifacts(Version(serverVersion = "1.0.0"), VersionTarget(contents = contents))).isFalse()
         assertThat(version1Dir).doesNotExist()
+        verify(exactly = 1) { extractZipFile(any(), any()) }
+    }
+
+    @Test
+    fun `getExistingLspArtifacts should return false and delete the folder when extracting the archive again fails`() {
+        val version1Dir = tempDir.resolve("1.0.0").apply { toFile().mkdirs() }
+        createExtractedServerZip(version1Dir)
+        version1Dir.resolve(EXTRACTED_FILE).writeText("changed")
+
+        mockkStatic("software.aws.toolkits.jetbrains.services.amazonq.lsp.artifacts.LspUtilsKt")
+        every { generateSHA384Hash(any()) } returns "1234"
+        every { extractZipFile(any(), any()) } throws LspException("Failed to extract zip file", LspException.ErrorCode.UNZIP_FAILED)
+
+        assertThat(artifactHelper.getExistingLspArtifacts(Version(serverVersion = "1.0.0"), VersionTarget(contents = contents))).isFalse()
+        assertThat(version1Dir).doesNotExist()
+    }
+
+    @Test
+    fun `getExistingLspArtifacts should return false and delete the folder without extracting when the archive cannot be read`() {
+        val version1Dir = tempDir.resolve("1.0.0").apply { toFile().mkdirs() }
+        // A file that is not a zip stands in for an archive that matches its manifest hash but cannot be opened.
+        version1Dir.resolve("server.zip").writeText("not a zip")
+
+        mockkStatic("software.aws.toolkits.jetbrains.services.amazonq.lsp.artifacts.LspUtilsKt")
+        every { generateSHA384Hash(any()) } returns "1234"
+
+        assertThat(artifactHelper.getExistingLspArtifacts(Version(serverVersion = "1.0.0"), VersionTarget(contents = contents))).isFalse()
+        assertThat(version1Dir).doesNotExist()
+        verify(exactly = 0) { extractZipFile(any(), any()) }
+    }
+
+    @Test
+    fun `getExistingLspArtifacts should return true for the folder that tryDownloadLspArtifacts extracted`() {
+        // Two archives extracted into one version folder, with a directory entry and a nested file, like the manifest's
+        // servers.zip and clients.zip. Only the network fetch is stubbed, and recordEndedSpans keeps the telemetry in the
+        // test; ArtifactHelper downloads, checks, moves and extracts the archives itself.
+        val serversSource = tempDir.resolve("servers-source.zip")
+        ZipOutputStream(Files.newOutputStream(serversSource)).use { zip ->
+            zip.putNextEntry(ZipEntry("indexing/"))
+            zip.closeEntry()
+            zip.putNextEntry("indexing/lspServer.js", "indexing".byteInputStream())
+            zip.putNextEntry(EXTRACTED_FILE, "server".byteInputStream())
+        }
+        val clientsSource = tempDir.resolve("clients-source.zip")
+        ZipOutputStream(Files.newOutputStream(clientsSource)).use { zip -> zip.putNextEntry("amazonq-ui.js", "client".byteInputStream()) }
+        val sourceByUrl = mapOf(SERVERS_URL to serversSource, CLIENTS_URL to clientsSource)
+        val target = VersionTarget(
+            contents = listOf(
+                TargetContent(filename = "servers.zip", url = SERVERS_URL, hashes = listOf("sha384:${generateSHA384Hash(serversSource)}")),
+                TargetContent(filename = "clients.zip", url = CLIENTS_URL, hashes = listOf("sha384:${generateSHA384Hash(clientsSource)}")),
+            )
+        )
+        mockkStatic("software.amazon.q.jetbrains.core.HttpUtilsKt")
+        every { saveFileFromUrl(any(), any(), any()) } answers { Files.copy(sourceByUrl.getValue(firstArg()), secondArg<Path>()).toFile() }
+        mockkStatic(::getStartUrl)
+        every { getStartUrl(any()) } returns null
+        val version = Version(serverVersion = "1.0.0")
+        val versionFolder = tempDir.resolve("1.0.0")
+
+        recordEndedSpans {
+            assertThat(runBlocking { artifactHelper.tryDownloadLspArtifacts(mockProject, version, target) }).isEqualTo(versionFolder)
+        }
+        // The folder as tryDownloadLspArtifacts left it already matches, so the check below needs no second extraction.
+        listOf("servers.zip", "clients.zip").forEach { archive ->
+            assertThat(extractedZipEntriesState(versionFolder.resolve(archive), versionFolder)).isEqualTo(ExtractedFilesState.MATCH)
+        }
+        assertThat(artifactHelper.getExistingLspArtifacts(version, target)).isTrue()
+        assertThat(versionFolder.resolve("indexing/lspServer.js")).hasContent("indexing")
+        assertThat(versionFolder.resolve("amazonq-ui.js")).hasContent("client")
     }
 
     // Writes server.zip with one entry into folder and extracts it there, as tryDownloadLspArtifacts leaves a version folder.
@@ -334,6 +447,8 @@ class ArtifactHelperTest {
     private companion object {
         val SETUP_STAGE: AttributeKey<String> = AttributeKey.stringKey("languageServerSetupStage")
         const val EXTRACTED_FILE = "aws-lsp-codewhisperer.js"
+        const val SERVERS_URL = "https://example.invalid/servers.zip"
+        const val CLIENTS_URL = "https://example.invalid/clients.zip"
     }
 
     @Test

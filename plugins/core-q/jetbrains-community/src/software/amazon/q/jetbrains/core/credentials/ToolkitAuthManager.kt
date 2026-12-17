@@ -265,6 +265,7 @@ private fun submitPortalLogout(connection: AwsBearerTokenConnection, portalLogou
         getLogger<ToolkitAuthManager>().info { "Skipped SSO portal logout: not requested for this sign-out" }
         return
     }
+    // The SSO portal Logout operation accepts only a token that carries sso:account:access, so it cannot revoke a token without that scope.
     if (IDENTITY_CENTER_ROLE_ACCESS_SCOPE !in connection.scopes) {
         getLogger<ToolkitAuthManager>().info { "Skipped SSO portal logout: the connection scopes do not include $IDENTITY_CENTER_ROLE_ACCESS_SCOPE" }
         return

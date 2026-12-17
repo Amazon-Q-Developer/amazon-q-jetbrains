@@ -203,31 +203,31 @@ class LspUtilsTest {
     }
 
     @Test
-    fun `extractedZipEntriesMatch is true for the files extractZipFile wrote and ignores other files`(@TempDir tempDir: Path) {
+    fun `extractedZipEntriesState is MATCH for the files extractZipFile wrote and ignores other files`(@TempDir tempDir: Path) {
         val (sourceZip, target) = extractedTwoFileZip(tempDir)
         target.resolve("other.txt").writeText("not from the zip")
 
-        assertThat(extractedZipEntriesMatch(sourceZip, target)).isTrue()
+        assertThat(extractedZipEntriesState(sourceZip, target)).isEqualTo(ExtractedFilesState.MATCH)
     }
 
     @Test
-    fun `extractedZipEntriesMatch is false when an extracted file differs from its entry`(@TempDir tempDir: Path) {
+    fun `extractedZipEntriesState is MISMATCH when an extracted file differs from its entry`(@TempDir tempDir: Path) {
         val (sourceZip, target) = extractedTwoFileZip(tempDir)
         target.resolve("dir/file2").writeText("contents2 changed")
 
-        assertThat(extractedZipEntriesMatch(sourceZip, target)).isFalse()
+        assertThat(extractedZipEntriesState(sourceZip, target)).isEqualTo(ExtractedFilesState.MISMATCH)
     }
 
     @Test
-    fun `extractedZipEntriesMatch is false when an extracted file is missing`(@TempDir tempDir: Path) {
+    fun `extractedZipEntriesState is MISMATCH when an extracted file is missing`(@TempDir tempDir: Path) {
         val (sourceZip, target) = extractedTwoFileZip(tempDir)
         Files.delete(target.resolve("file1"))
 
-        assertThat(extractedZipEntriesMatch(sourceZip, target)).isFalse()
+        assertThat(extractedZipEntriesState(sourceZip, target)).isEqualTo(ExtractedFilesState.MISMATCH)
     }
 
     @Test
-    fun `extractedZipEntriesMatch is false when an extracted file is replaced by a symbolic link to the same bytes`(@TempDir tempDir: Path) {
+    fun `extractedZipEntriesState is MISMATCH when an extracted file is replaced by a symbolic link to the same bytes`(@TempDir tempDir: Path) {
         val (sourceZip, target) = extractedTwoFileZip(tempDir)
         val sameBytes = tempDir.resolve("same-bytes").also { it.writeText("contents1") }
         Files.delete(target.resolve("file1"))
@@ -237,18 +237,16 @@ class LspUtilsTest {
             assumeTrue(false, "symbolic links cannot be created here: $e")
         }
 
-        assertThat(extractedZipEntriesMatch(sourceZip, target)).isFalse()
+        assertThat(extractedZipEntriesState(sourceZip, target)).isEqualTo(ExtractedFilesState.MISMATCH)
     }
 
     @Test
-    fun `extractedZipEntriesMatch returns true when the archive cannot be read, so a read failure does not delete the folder`(@TempDir tempDir: Path) {
-        // The caller verifies the archive against its manifest hash before this runs, so a failure to open it (here a
-        // file that is not a zip; in production a transient lock or I/O error) is not tampering and must not be reported
-        // as a content mismatch, which would delete the verified folder and force a re-download.
+    fun `extractedZipEntriesState is UNREADABLE, not MATCH, when the archive cannot be read`(@TempDir tempDir: Path) {
+        // A file that is not a zip stands in for an archive that cannot be opened.
         val unreadableArchive = tempDir.resolve("source.zip").also { it.writeText("not a zip") }
         val target = tempDir.resolve("target").also { it.createDirectory() }
 
-        assertThat(extractedZipEntriesMatch(unreadableArchive, target)).isTrue()
+        assertThat(extractedZipEntriesState(unreadableArchive, target)).isEqualTo(ExtractedFilesState.UNREADABLE)
     }
 
     // Writes a zip with a top-level and a nested file, extracts it with extractZipFile, and returns the zip and the target.
