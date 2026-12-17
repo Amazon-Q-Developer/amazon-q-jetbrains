@@ -713,8 +713,11 @@ class CodeWhispererCodeScanManager(val project: Project, private val defaultScop
         }
     }
 
-    fun updateScanNodesForOffSet(file: VirtualFile, lineOffset: Int, editedTextRange: TextRange) {
-        val document = FileDocumentManager.getInstance().getDocument(file) ?: return
+    /**
+     * [document] is the document that changed. The caller passes it because looking it up from [file] needs read
+     * access, and a document listener can run without it.
+     */
+    fun updateScanNodesForOffSet(file: VirtualFile, document: Document, lineOffset: Int, editedTextRange: TextRange) {
         scanNodesLookup[file]?.forEach { node ->
             val issue = node.userObject as CodeWhispererCodeScanIssue
             if (document.getLineNumber(editedTextRange.startOffset) <= issue.startLine) {

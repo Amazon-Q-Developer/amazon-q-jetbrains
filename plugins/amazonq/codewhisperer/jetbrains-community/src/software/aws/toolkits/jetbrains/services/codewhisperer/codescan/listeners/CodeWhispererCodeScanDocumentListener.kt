@@ -36,7 +36,7 @@ internal class CodeWhispererCodeScanDocumentListener(val project: Project) : Doc
         }
 
         val editedTextRange = event.oldRange
-        scanManager.updateScanNodesForOffSet(file, lineOffset, editedTextRange)
+        scanManager.updateScanNodesForOffSet(file, event.document, lineOffset, editedTextRange)
         val nodes = scanManager.getOverlappingScanNodes(file, editedTextRange)
         nodes.forEach {
             val issue = it.userObject as CodeWhispererCodeScanIssue
