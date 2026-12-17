@@ -15,6 +15,7 @@ import org.junit.Test
 import org.mockito.Mockito.mockConstruction
 import org.mockito.kotlin.any
 import org.mockito.kotlin.doAnswer
+import org.mockito.kotlin.never
 import org.mockito.kotlin.timeout
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
@@ -23,6 +24,8 @@ import software.amazon.awssdk.services.sso.model.LogoutRequest
 import software.amazon.awssdk.services.ssooidc.SsoOidcClient
 import software.amazon.q.core.utils.test.aString
 import software.amazon.q.jetbrains.core.MockClientManagerRule
+import software.amazon.q.jetbrains.core.credentials.sono.IDENTITY_CENTER_ROLE_ACCESS_SCOPE
+import software.amazon.q.jetbrains.core.credentials.sono.Q_SCOPES
 import software.amazon.q.jetbrains.core.credentials.sso.AccessToken
 import software.amazon.q.jetbrains.core.credentials.sso.DeviceAuthorizationGrantToken
 import software.amazon.q.jetbrains.core.credentials.sso.bearer.InteractiveBearerTokenProvider
@@ -234,6 +237,57 @@ class LogoutFromSsoConnectionTest {
         }
     }
 
+    @Test
+    fun `sign-out of a connection whose scopes do not include sso account access does not call logout and still completes`() {
+        val logoutCalls = mutableListOf<Pair<String, String>>()
+        var callbackCount = 0
+
+        withConnection(tokenSupplier = { token }, scopes = Q_SCOPES) { connection ->
+            val infoLines = infoLinesLoggedDuring {
+                logoutFromSsoConnectionWith(
+                    connection,
+                    { callbackCount++ },
+                    { accessToken, region -> logoutCalls.add(accessToken to region) },
+                    directExecutor
+                )
+            }
+
+            assertThat(logoutCalls).isEmpty()
+            assertThat(infoLines).containsExactly("Skipped SSO portal logout: the connection scopes do not include sso:account:access")
+            assertConnectionDeleted(connection)
+            assertThat(callbackCount).isEqualTo(1)
+        }
+    }
+
+    @Test
+    fun `sign-out of a connection whose scopes do not include sso account access never reaches SsoClient logout`() {
+        val ssoClient = clientManagerRule.create<SsoClient>()
+        var callbackCount = 0
+
+        withConnection(tokenSupplier = { token }, scopes = Q_SCOPES) { connection ->
+            runInEdtAndWait { logoutFromSsoConnection(null, connection) { callbackCount++ } }
+
+            verify(ssoClient, never()).logout(any<LogoutRequest>())
+            assertConnectionDeleted(connection)
+            assertThat(callbackCount).isEqualTo(1)
+        }
+    }
+
+    @Test
+    fun `sign-out of a connection whose scopes include sso account access with other scopes calls logout once`() {
+        val logoutCalls = mutableListOf<Pair<String, String>>()
+
+        withConnection(tokenSupplier = { token }, scopes = Q_SCOPES + IDENTITY_CENTER_ROLE_ACCESS_SCOPE) { connection ->
+            val infoLines = infoLinesLoggedDuring {
+                logoutFromSsoConnectionWith(connection, {}, { accessToken, region -> logoutCalls.add(accessToken to region) }, directExecutor)
+            }
+
+            assertThat(logoutCalls).containsExactly(token.accessToken to "us-east-1")
+            assertThat(infoLines).noneMatch { it.startsWith("Skipped SSO portal logout") }
+            assertConnectionDeleted(connection)
+        }
+    }
+
     // Test JVMs route SLF4J to java.util.logging, so the INFO lines of ToolkitAuthManager's logger are read there.
     private fun infoLinesLoggedDuring(block: () -> Unit): List<String> {
         val records = CopyOnWriteArrayList<LogRecord>()
@@ -279,14 +333,19 @@ class LogoutFromSsoConnectionTest {
     }
 
     // Like the real provider, the mocked provider returns no token once the connection is deleted.
-    private fun withConnection(tokenSupplier: () -> AccessToken?, supportsLogout: Boolean = true, block: (AwsBearerTokenConnection) -> Unit) {
+    private fun withConnection(
+        tokenSupplier: () -> AccessToken?,
+        supportsLogout: Boolean = true,
+        scopes: List<String> = listOf(IDENTITY_CENTER_ROLE_ACCESS_SCOPE),
+        block: (AwsBearerTokenConnection) -> Unit,
+    ) {
         mockConstruction(InteractiveBearerTokenProvider::class.java) { provider, _ ->
             var disposed = false
             doAnswer { disposed = true }.whenever(provider).dispose()
             whenever(provider.supportsLogout()).thenReturn(supportsLogout)
             whenever(provider.currentToken()).thenAnswer { if (disposed) null else tokenSupplier() }
         }.use {
-            val connection = authManagerRule.createConnection(ManagedSsoProfile("us-east-1", aString(), listOf(aString())))
+            val connection = authManagerRule.createConnection(ManagedSsoProfile("us-east-1", aString(), scopes))
             block(connection as AwsBearerTokenConnection)
         }
     }

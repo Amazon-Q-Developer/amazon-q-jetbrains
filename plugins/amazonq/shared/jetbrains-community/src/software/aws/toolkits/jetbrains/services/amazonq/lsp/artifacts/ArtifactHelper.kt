@@ -86,6 +86,11 @@ class ArtifactHelper(private val lspArtifactsPath: Path = DEFAULT_ARTIFACT_PATH,
             .sortedByDescending { (_, semVer) -> semVer }
     }
 
+    /**
+     * Returns true when the local folder for [targetVersion] holds each file in [target] contents with its manifest hash,
+     * and each file extracted from those archives matches its archive entry ([extractedZipEntriesMatch]). Otherwise
+     * deletes the folder and returns false, so the caller downloads the version again.
+     */
     fun getExistingLspArtifacts(targetVersion: Version, target: VersionTarget): Boolean {
         if (target.contents == null) return false
 
@@ -96,6 +101,12 @@ class ArtifactHelper(private val lspArtifactsPath: Path = DEFAULT_ARTIFACT_PATH,
             content.filename?.let { filename ->
                 val filePath = localLSPPath.resolve(filename)
                 !filePath.exists() || !validateFileHash(filePath, content.hashes?.firstOrNull())
+            } ?: false
+        } || target.contents.any { content ->
+            content.filename?.let { filename ->
+                val matches = extractedZipEntriesMatch(localLSPPath.resolve(filename), localLSPPath)
+                if (!matches) logger.info { "Extracted LSP files at $localLSPPath do not match archive $filename" }
+                !matches
             } ?: false
         }
 

@@ -29,11 +29,16 @@ import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.extension.ExtendWith
 import org.junit.jupiter.api.io.TempDir
+import software.amazon.q.core.utils.putNextEntry
 import software.amazon.q.jetbrains.services.telemetry.otel.OTelService
 import software.aws.toolkits.jetbrains.services.amazonq.lsp.artifacts.ArtifactManager.SupportedManifestVersionRange
 import software.aws.toolkits.jetbrains.services.cwc.controller.chat.telemetry.getStartUrl
+import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.zip.ZipOutputStream
+import kotlin.io.path.deleteExisting
+import kotlin.io.path.writeText
 
 @ExtendWith(ApplicationExtension::class)
 class ArtifactHelperTest {
@@ -149,10 +154,7 @@ class ArtifactHelperTest {
     @Test
     fun `getExistingLspArtifacts should find all the artifacts`() {
         val version1Dir = tempDir.resolve("1.0.0").apply { toFile().mkdirs() }
-
-        val serverZipPath = version1Dir.resolve("server.zip")
-        serverZipPath.parent.toFile().mkdirs()
-        serverZipPath.toFile().createNewFile()
+        val serverZipPath = createExtractedServerZip(version1Dir)
 
         val version = Version(serverVersion = "1.0.0")
 
@@ -166,6 +168,40 @@ class ArtifactHelperTest {
         assertThat(result).isTrue()
         assertThat(serverZipPath.toFile().exists()).isTrue()
         version1Dir.toFile().deleteRecursively()
+    }
+
+    @Test
+    fun `getExistingLspArtifacts should return false and delete the folder when an extracted file differs from its archive entry`() {
+        val version1Dir = tempDir.resolve("1.0.0").apply { toFile().mkdirs() }
+        createExtractedServerZip(version1Dir)
+        version1Dir.resolve(EXTRACTED_FILE).writeText("changed")
+
+        mockkStatic("software.aws.toolkits.jetbrains.services.amazonq.lsp.artifacts.LspUtilsKt")
+        every { generateSHA384Hash(any()) } returns "1234"
+
+        assertThat(artifactHelper.getExistingLspArtifacts(Version(serverVersion = "1.0.0"), VersionTarget(contents = contents))).isFalse()
+        assertThat(version1Dir).doesNotExist()
+    }
+
+    @Test
+    fun `getExistingLspArtifacts should return false and delete the folder when an extracted file is missing`() {
+        val version1Dir = tempDir.resolve("1.0.0").apply { toFile().mkdirs() }
+        createExtractedServerZip(version1Dir)
+        version1Dir.resolve(EXTRACTED_FILE).deleteExisting()
+
+        mockkStatic("software.aws.toolkits.jetbrains.services.amazonq.lsp.artifacts.LspUtilsKt")
+        every { generateSHA384Hash(any()) } returns "1234"
+
+        assertThat(artifactHelper.getExistingLspArtifacts(Version(serverVersion = "1.0.0"), VersionTarget(contents = contents))).isFalse()
+        assertThat(version1Dir).doesNotExist()
+    }
+
+    // Writes server.zip with one entry into folder and extracts it there, as tryDownloadLspArtifacts leaves a version folder.
+    private fun createExtractedServerZip(folder: Path): Path {
+        val serverZipPath = folder.resolve("server.zip")
+        ZipOutputStream(Files.newOutputStream(serverZipPath)).use { zip -> zip.putNextEntry(EXTRACTED_FILE, "server".byteInputStream()) }
+        extractZipFile(serverZipPath, folder)
+        return serverZipPath
     }
 
     @Test
@@ -297,6 +333,7 @@ class ArtifactHelperTest {
 
     private companion object {
         val SETUP_STAGE: AttributeKey<String> = AttributeKey.stringKey("languageServerSetupStage")
+        const val EXTRACTED_FILE = "aws-lsp-codewhisperer.js"
     }
 
     @Test

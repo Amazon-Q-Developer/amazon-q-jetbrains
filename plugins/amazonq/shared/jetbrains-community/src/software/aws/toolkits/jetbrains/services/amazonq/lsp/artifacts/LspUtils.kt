@@ -10,19 +10,24 @@ import com.intellij.util.system.CpuArch
 import org.apache.commons.io.FileUtils
 import software.amazon.q.core.utils.ZIP_PROPERTY_POSIX
 import software.amazon.q.core.utils.createParentDirectories
+import software.amazon.q.core.utils.debug
 import software.amazon.q.core.utils.exists
+import software.amazon.q.core.utils.getLogger
 import software.amazon.q.core.utils.hasPosixFilePermissions
 import software.amazon.q.jetbrains.utils.resolveZipEntryUnderRoot
 import java.io.FileNotFoundException
 import java.net.URI
 import java.nio.file.FileSystems
 import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.nio.file.Path
 import java.nio.file.Paths
 import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 import kotlin.io.path.isDirectory
 import kotlin.io.path.listDirectoryEntries
+
+private val logger = getLogger<LspException>()
 
 fun getToolkitsCommonCacheRoot(): Path = when {
     SystemInfo.isWindows -> {
@@ -113,4 +118,33 @@ fun extractZipFile(zipFilePath: Path, destDir: Path) {
     } catch (e: Exception) {
         throw LspException("Failed to extract zip file: ${e.message}", LspException.ErrorCode.UNZIP_FAILED, cause = e)
     }
+}
+
+/**
+ * Returns true when every file entry of the zip at [zipFilePath] was extracted under [destDir] to a regular file (not a
+ * symbolic link) with the same bytes as the entry. Returns false when an extracted file is missing, is not a regular
+ * file, or its bytes differ. On any exception while opening or reading the archive it returns true, not false: the
+ * caller reaches this only after the archive has matched its manifest hash, so such a failure (a locked file, a
+ * transient I/O error, or a concurrent open of the same archive) is not tampering and must not cause the verified
+ * version folder to be deleted and re-downloaded. Files under [destDir] that are not entries of the zip are not
+ * checked. Reads only; writes nothing.
+ */
+fun extractedZipEntriesMatch(zipFilePath: Path, destDir: Path): Boolean = try {
+    FileSystems.newFileSystem(URI("jar:${zipFilePath.toUri()}"), emptyMap<String, Any>()).use { zipfs ->
+        Files.walk(zipfs.getPath("/")).use { paths ->
+            paths
+                .filter { !it.isDirectory() }
+                .allMatch { zipEntry ->
+                    val destPath = resolveZipEntryUnderRoot(destDir, zipEntry.toString())
+                    Files.isRegularFile(destPath, LinkOption.NOFOLLOW_LINKS) && Files.mismatch(zipEntry, destPath) == -1L
+                }
+        }
+    }
+} catch (e: Exception) {
+    // A real content problem (a missing file, a non-regular file, or differing bytes) returns false above without
+    // throwing. Reaching here means the archive could not be opened or read, and the caller has already matched the
+    // archive to its manifest hash, so this is a transient failure (a lock, an I/O error, or a concurrent open of the
+    // same zip), not tampering. Keep the hash-verified folder instead of deleting and re-downloading it.
+    logger.debug(e) { "Could not read $zipFilePath to re-verify its extracted files; keeping the hash-verified folder" }
+    true
 }
