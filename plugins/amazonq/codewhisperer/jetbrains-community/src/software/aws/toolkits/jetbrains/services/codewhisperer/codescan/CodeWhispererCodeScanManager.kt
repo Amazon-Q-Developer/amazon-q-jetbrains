@@ -16,6 +16,7 @@ import com.intellij.openapi.actionSystem.CommonDataKeys
 import com.intellij.openapi.actionSystem.impl.SimpleDataContext
 import com.intellij.openapi.application.ApplicationInfo
 import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.application.ModalityState
 import com.intellij.openapi.application.readAction
 import com.intellij.openapi.application.runInEdt
 import com.intellij.openapi.application.runReadAction
@@ -54,6 +55,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.time.withTimeout
 import kotlinx.coroutines.withContext
 import org.jetbrains.annotations.TestOnly
+import org.jetbrains.annotations.VisibleForTesting
 import software.amazon.awssdk.services.codewhispererruntime.model.CodeWhispererRuntimeException
 import software.amazon.awssdk.services.codewhispererruntime.model.ThrottlingException
 import software.amazon.q.core.utils.WaiterTimeoutException
@@ -111,9 +113,8 @@ import kotlin.coroutines.CoroutineContext
 private val LOG = getLogger<CodeWhispererCodeScanManager>()
 
 class CodeWhispererCodeScanManager(val project: Project, private val defaultScope: CoroutineScope) : Disposable {
-    private val codeScanResultsPanel by lazy {
-        CodeWhispererCodeScanResultsView(project)
-    }
+    private val codeScanResultsPanelLazy = lazy { CodeWhispererCodeScanResultsView(project) }
+    private val codeScanResultsPanel by codeScanResultsPanelLazy
 
     private var autoScanIssues = emptyList<CodeWhispererCodeScanIssue>()
     private var ondemandScanIssues = emptyList<CodeWhispererCodeScanIssue>()
@@ -345,7 +346,7 @@ class CodeWhispererCodeScanManager(val project: Project, private val defaultScop
             LOG.info { "Code Review stopped by user..." }
             // Checking `codeScanJob.isActive` to ensure that the job is not already completed by the time user confirms.
             if (codeScanJob.isActive) {
-                codeScanResultsPanel.setStoppingCodeScan()
+                showScanStopping()
                 notifyChat(codeScanResponse = null, scope = scope)
                 codeScanJob.cancel(CancellationException("User requested cancellation"))
             }
@@ -551,11 +552,7 @@ class CodeWhispererCodeScanManager(val project: Project, private val defaultScop
             else -> null
         } ?: message("codewhisperer.codescan.run_scan_error")
 
-        if (!coroutineContext.isActive) {
-            codeScanResultsPanel.setDefaultUI()
-        } else {
-            codeScanResultsPanel.showError(errorMessage)
-        }
+        showScanFailure(coroutineContext.isActive, errorMessage)
 
         return errorMessage
     }
@@ -592,11 +589,7 @@ class CodeWhispererCodeScanManager(val project: Project, private val defaultScop
         val errorCode = (e as? CodeWhispererRuntimeException)?.awsErrorDetails()?.errorCode()
         val requestId = if (e is CodeWhispererRuntimeException) e.requestId() else null
 
-        if (!coroutineContext.isActive) {
-            codeScanResultsPanel.setDefaultUI()
-        } else {
-            codeScanResultsPanel.showError(errorMessage)
-        }
+        showScanFailure(coroutineContext.isActive, errorMessage)
 
         if (
             e is ThrottlingException &&
@@ -632,6 +625,41 @@ class CodeWhispererCodeScanManager(val project: Project, private val defaultScop
         } ?: message("codewhisperer.codescan.run_scan_error_telemetry")
 
         return telemetryErrorMessage
+    }
+
+    /**
+     * Runs [update] on the results view on the EDT: at once on the EDT, later from another thread. Scans start, stop
+     * and fail on background threads, and the view is a Swing component. Like renderResponseOnUIThread, it uses
+     * ModalityState.any(), so an open modal dialog cannot hold this update back until after a later render. The update
+     * does nothing if the project is disposed by the time it runs.
+     */
+    private fun updateResultsViewOnEdt(update: CodeWhispererCodeScanResultsView.() -> Unit) = runInEdt(ModalityState.any()) {
+        if (!project.isDisposed) {
+            codeScanResultsPanel.update()
+        }
+    }
+
+    /**
+     * Shows the in-progress indicator in the results view. A scan that starts from chat calls this on a background thread.
+     */
+    @VisibleForTesting
+    internal fun showScanInProgress() = updateResultsViewOnEdt { showInProgressIndicator() }
+
+    /**
+     * Shows that the scan is stopping in the results view. Chat stops a scan on a background thread.
+     */
+    @VisibleForTesting
+    internal fun showScanStopping() = updateResultsViewOnEdt { setStoppingCodeScan() }
+
+    /**
+     * Shows [errorMessage] in the results view, or the default view when the scan's coroutine is no longer active.
+     */
+    private fun showScanFailure(coroutineActive: Boolean, errorMessage: String) = updateResultsViewOnEdt {
+        if (coroutineActive) {
+            showError(errorMessage)
+        } else {
+            setDefaultUI()
+        }
     }
 
     /**
@@ -691,6 +719,14 @@ class CodeWhispererCodeScanManager(val project: Project, private val defaultScop
         }.orEmpty()
     }
 
+    /**
+     * Returns true if the scan node lookup holds nodes for [file]. removeIssueByFindingId (used by Ignore, and by Apply
+     * fix when auto scan is on) takes a node out of the results tree but leaves it in this lookup until the lookup is
+     * rebuilt, or until reset() clears it when the results tab is removed. Nodes are added only on the EDT, by the code
+     * that then shows them in the results view, so after that code finishes the view exists for any file that has nodes.
+     */
+    fun hasScanNodes(file: VirtualFile): Boolean = synchronized(scanNodesLookup) { !scanNodesLookup[file].isNullOrEmpty() }
+
     fun getScanTree(): Tree = codeScanResultsPanel.getCodeScanTree()
 
     /**
@@ -713,8 +749,11 @@ class CodeWhispererCodeScanManager(val project: Project, private val defaultScop
         }
     }
 
-    fun updateScanNodesForOffSet(file: VirtualFile, lineOffset: Int, editedTextRange: TextRange) {
-        val document = FileDocumentManager.getInstance().getDocument(file) ?: return
+    /**
+     * [document] is the document that changed. The caller passes it because looking it up from [file] needs read
+     * access, and a document listener can run without it.
+     */
+    fun updateScanNodesForOffSet(file: VirtualFile, document: Document, lineOffset: Int, editedTextRange: TextRange) {
         scanNodesLookup[file]?.forEach { node ->
             val issue = node.userObject as CodeWhispererCodeScanIssue
             if (document.getLineNumber(editedTextRange.startOffset) <= issue.startLine) {
@@ -787,7 +826,7 @@ class CodeWhispererCodeScanManager(val project: Project, private val defaultScop
         isOnDemandScanInProgress.set(true)
         // Show in progress indicator
         buildCodeScanUI()
-        codeScanResultsPanel.showInProgressIndicator()
+        showScanInProgress()
         withContext(EDT) {
             FileDocumentManager.getInstance().saveAllDocuments()
         }
@@ -1017,6 +1056,9 @@ class CodeWhispererCodeScanManager(val project: Project, private val defaultScop
         assert(ApplicationManager.getApplication().isUnitTestMode)
         renderResponseOnUIThread(issues, scannedFiles, CodeWhispererConstants.CodeAnalysisScope.PROJECT)
     }
+
+    @TestOnly
+    fun isResultsViewBuilt(): Boolean = codeScanResultsPanelLazy.isInitialized()
 
     fun isInsideWorkTree(): Boolean {
         val projectDir = project.guessProjectDir() ?: run {

@@ -1,0 +1,201 @@
+// Copyright 2026 Amazon.com, Inc. or its affiliates. All Rights Reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+package software.aws.toolkits.jetbrains.services.codewhisperer.codescan.listeners
+
+import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.application.runReadActionBlocking
+import com.intellij.openapi.command.WriteCommandAction
+import com.intellij.openapi.editor.Document
+import com.intellij.openapi.editor.event.DocumentEvent
+import com.intellij.openapi.editor.event.DocumentListener
+import com.intellij.openapi.fileEditor.FileDocumentManager
+import com.intellij.openapi.util.Disposer
+import com.intellij.openapi.vfs.VirtualFile
+import com.intellij.testFramework.LightVirtualFile
+import com.intellij.testFramework.replaceService
+import com.intellij.testFramework.runInEdtAndGet
+import com.intellij.testFramework.runInEdtAndWait
+import kotlinx.coroutines.runBlocking
+import org.assertj.core.api.Assertions.assertThat
+import org.assertj.core.api.Assertions.assertThatCode
+import org.junit.Before
+import org.junit.Test
+import org.mockito.kotlin.any
+import org.mockito.kotlin.doNothing
+import org.mockito.kotlin.doReturn
+import org.mockito.kotlin.eq
+import org.mockito.kotlin.mock
+import org.mockito.kotlin.never
+import org.mockito.kotlin.verify
+import org.mockito.kotlin.whenever
+import software.amazon.q.jetbrains.utils.rules.CodeInsightTestFixtureRule
+import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.CodeWhispererCodeScanIssue
+import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.CodeWhispererCodeScanManager
+import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.CodeWhispererCodeScanTestBase
+import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.utils.IssueSeverity
+import software.aws.toolkits.jetbrains.services.codewhisperer.credentials.CodeWhispererLoginType
+import software.aws.toolkits.jetbrains.services.codewhisperer.explorer.CodeWhispererExplorerActionManager
+import software.aws.toolkits.jetbrains.services.codewhisperer.util.CodeWhispererConstants
+import javax.swing.tree.DefaultMutableTreeNode
+
+/**
+ * The listener receives changes to every document in the IDE, and some documents (for example the terminal's
+ * output) change without a read lock. Each test makes a real edit, then passes its event to the listener from
+ * the test thread, which has no read access. The test logger turns a logged threading error into a failure.
+ */
+class CodeWhispererCodeScanDocumentListenerTest : CodeWhispererCodeScanTestBase(CodeInsightTestFixtureRule()) {
+    private lateinit var scanManager: CodeWhispererCodeScanManager
+    private lateinit var listener: CodeWhispererCodeScanDocumentListener
+
+    @Before
+    fun createListener() {
+        scanManager = CodeWhispererCodeScanManager.getInstance(project)
+        listener = CodeWhispererCodeScanDocumentListener(project)
+        assertThat(ApplicationManager.getApplication().isReadAccessAllowed).isFalse()
+    }
+
+    @Test
+    fun `replacing the text of a document without findings does not need read access`() {
+        val file = LightVirtualFile("output.txt", reviewedText())
+        val document = documentOf(file)
+        // The listener returns early for a document without a file. This one has a file, like the terminal's output.
+        assertThat(FileDocumentManager.getInstance().getFile(document)).isSameAs(file)
+        // The terminal restores its output with setText, so this test makes the same kind of change.
+        val event = edit(document) { setText("restored output\n" + reviewedText()) }
+
+        assertThatCode { listener.documentChanged(event) }.doesNotThrowAnyException()
+    }
+
+    @Test
+    fun `a change to a document without findings skips the finding updates`() {
+        project.replaceService(CodeWhispererCodeScanManager::class.java, scanManagerSpy, disposableRule.disposable)
+        val file = LightVirtualFile("output.txt", reviewedText())
+        val document = documentOf(file)
+        // Without a file, the listener would return before the code under test.
+        assertThat(FileDocumentManager.getInstance().getFile(document)).isSameAs(file)
+        val event = edit(document) { insertString(0, "\n") }
+
+        listener.documentChanged(event)
+
+        // getScanTree() builds the results view on first use, so this change must not build it.
+        verify(scanManagerSpy, never()).getScanTree()
+        verify(scanManagerSpy, never()).updateScanNodesForOffSet(any(), any(), any(), any())
+        verify(scanManagerSpy, never()).getOverlappingScanNodes(any(), any())
+        verify(scanManagerSpy, never()).updateScanNodes(any())
+    }
+
+    @Test
+    fun `a change to the selected file without findings still schedules an auto scan`() {
+        project.replaceService(CodeWhispererCodeScanManager::class.java, scanManagerSpy, disposableRule.disposable)
+        doNothing().whenever(scanManagerSpy).createDebouncedRunCodeScan(any(), any(), any(), any())
+        ApplicationManager.getApplication().replaceService(
+            CodeWhispererExplorerActionManager::class.java,
+            mock {
+                on { isAutoEnabledForCodeScan() } doReturn true
+                on { checkActiveCodeWhispererConnectionType(any()) } doReturn CodeWhispererLoginType.Accountless
+            },
+            disposableRule.disposable
+        )
+        val file = projectRule.fixture.addFileToProject("selected.txt", reviewedText()).virtualFile
+        runInEdtAndWait { projectRule.fixture.openFileInEditor(file) }
+        val event = edit(documentOf(file)) { insertString(0, "\n") }
+
+        listener.documentChanged(event)
+
+        verify(scanManagerSpy).createDebouncedRunCodeScan(eq(CodeWhispererConstants.CodeAnalysisScope.FILE), any(), any(), any())
+    }
+
+    @Test
+    fun `inserting lines above a finding moves the finding down by the inserted line count`() {
+        val (finding, document) = renderFinding()
+        val event = edit(document) { insertString(0, "\n\n") }
+
+        listener.documentChanged(event)
+
+        assertThat(renderedFinding().startLine).isEqualTo(finding.startLine + 2)
+        assertThat(renderedFinding().endLine).isEqualTo(finding.endLine + 2)
+    }
+
+    @Test
+    fun `inserting a line at the start of the line after a multi-line finding leaves the finding in place`() {
+        val (finding, document) = renderFinding()
+        // Issue lines are 1-based and document lines 0-based, so this offset is the start of the line after the finding.
+        val belowFinding = document.getLineStartOffset(finding.endLine)
+        val event = edit(document) { insertString(belowFinding, "\n") }
+
+        listener.documentChanged(event)
+
+        assertThat(renderedFinding().startLine).isEqualTo(finding.startLine)
+        assertThat(renderedFinding().endLine).isEqualTo(finding.endLine)
+    }
+
+    @Test
+    fun `deleting a line break above a finding moves the finding up`() {
+        val (finding, document) = renderFinding()
+        val firstLineBreak = document.getLineEndOffset(0)
+        val event = edit(document) { deleteString(firstLineBreak, firstLineBreak + 1) }
+
+        listener.documentChanged(event)
+
+        assertThat(renderedFinding().startLine).isEqualTo(finding.startLine - 1)
+        assertThat(renderedFinding().endLine).isEqualTo(finding.endLine - 1)
+    }
+
+    @Test
+    fun `typing inside a finding marks the finding invalid`() {
+        val (finding, document) = renderFinding()
+        val insideFinding = checkNotNull(finding.textRange).startOffset + 1
+        val event = edit(document) { insertString(insideFinding, "x") }
+
+        listener.documentChanged(event)
+
+        assertThat(renderedFinding().isInvalid).isTrue()
+    }
+
+    private fun renderFinding(): Pair<CodeWhispererCodeScanIssue, Document> {
+        val file = projectRule.fixture.addFileToProject("reviewed.txt", reviewedText()).virtualFile
+        // Grouped by severity (the default), the results tree keeps only findings whose severity is a filter name.
+        val finding = createCodeScanIssue(project, file).copy(severity = IssueSeverity.HIGH.displayName)
+        runBlocking { scanManager.testRenderResponseOnUIThread(listOf(finding), listOf(file)) }
+        assertThat(renderedFinding().findingId).isEqualTo(finding.findingId)
+        return finding to documentOf(file)
+    }
+
+    // Reads the results tree on the EDT. Only the listener call has to run on the thread without read access.
+    private fun renderedFinding(): CodeWhispererCodeScanIssue = runInEdtAndGet {
+        val root = scanManager.getScanTree().model.root as DefaultMutableTreeNode
+        root.depthFirstEnumeration().toList()
+            .mapNotNull { (it as DefaultMutableTreeNode).userObject as? CodeWhispererCodeScanIssue }
+            .single()
+    }
+
+    private fun documentOf(file: VirtualFile): Document =
+        checkNotNull(runReadActionBlocking { FileDocumentManager.getInstance().getDocument(file) }) { "No document for ${file.name}" }
+
+    // Makes the edit in a write action on the EDT and returns the event the platform sent for it. The document
+    // already holds the change, as it does when the IDE calls the listener.
+    private fun edit(document: Document, change: Document.() -> Unit): DocumentEvent {
+        var event: DocumentEvent? = null
+        val captureScope = Disposer.newDisposable()
+        val capture = object : DocumentListener {
+            override fun documentChanged(e: DocumentEvent) {
+                event = e
+            }
+        }
+        document.addDocumentListener(capture, captureScope)
+        try {
+            runInEdtAndWait { WriteCommandAction.runWriteCommandAction(project) { document.change() } }
+        } finally {
+            Disposer.dispose(captureScope)
+        }
+        return checkNotNull(event) { "The edit sent no document event" }
+    }
+
+    // createCodeScanIssue() points at lines 10-15, so the file needs at least that many lines.
+    private fun reviewedText() = (1..LINE_COUNT).joinToString("\n") { "val value$it = performOperation($it)" }
+
+    private companion object {
+        const val LINE_COUNT = 20
+    }
+}

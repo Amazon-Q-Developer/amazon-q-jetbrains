@@ -1,0 +1,4 @@
+{
+  "type" : "bugfix",
+  "description" : "Amazon Q: fixed a `Read access is allowed from inside read-action only` error from code review when a terminal opens"
+}
