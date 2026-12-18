@@ -87,11 +87,9 @@ class ArtifactHelper(private val lspArtifactsPath: Path = DEFAULT_ARTIFACT_PATH,
     }
 
     /**
-     * Returns false when [target] contents is null or the local folder for [targetVersion] does not exist. Otherwise
-     * returns true when the folder holds each file in [target] contents with its manifest hash and the files extracted
-     * from each of those archives match its entries ([ensureExtractedFilesMatch], which extracts an archive again when
-     * they do not). When either check fails, deletes the folder and returns false, so the caller downloads the version
-     * again.
+     * Returns true when the cached folder for [targetVersion] holds every file in [target] contents with a matching
+     * manifest hash and matching extracted entries, re-extracting an archive once if its extracted files do not match.
+     * Otherwise returns false, deleting any mismatched folder so the caller re-downloads.
      */
     fun getExistingLspArtifacts(targetVersion: Version, target: VersionTarget): Boolean {
         if (target.contents == null) return false
@@ -120,10 +118,9 @@ class ArtifactHelper(private val lspArtifactsPath: Path = DEFAULT_ARTIFACT_PATH,
     }
 
     /**
-     * Returns true when the files extracted from [archive] under [folder] match its entries ([extractedZipEntriesState]).
-     * When they do not match, extracts [archive] into [folder] again, which overwrites the files of its entries, and
-     * returns true only if they match then. Returns false when the comparison is [ExtractedFilesState.UNREADABLE] or the
-     * extraction throws.
+     * Returns true when the files extracted from [archive] under [folder] match its entries, re-extracting once on a
+     * mismatch. Returns false when [extractedZipEntriesState] returns [ExtractedFilesState.UNREADABLE], or when
+     * re-extraction does not produce a match.
      */
     private fun ensureExtractedFilesMatch(archive: Path, folder: Path): Boolean = when (extractedZipEntriesState(archive, folder)) {
         ExtractedFilesState.MATCH -> true

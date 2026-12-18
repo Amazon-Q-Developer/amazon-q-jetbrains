@@ -133,13 +133,10 @@ enum class ExtractedFilesState {
 }
 
 /**
- * Compares the file entries of the zip at [zipFilePath] with the files extracted from it under [destDir]. Returns
- * [ExtractedFilesState.MATCH] when every file entry was extracted to a regular file (not a symbolic link) with the same
- * bytes as the entry, and [ExtractedFilesState.MISMATCH] when an extracted file is missing, is not a regular file, or
- * its bytes differ. Returns [ExtractedFilesState.UNREADABLE], and logs a warning, when the comparison throws, for
- * example because the archive cannot be opened or read; the caller decides what to do then. An archive that matches
- * its manifest hash does not imply that the files extracted from it still match it. Files under [destDir] that are not
- * entries of the zip are not checked. Reads only; writes nothing.
+ * Compares the file entries of the zip at [zipFilePath] with the files extracted from it under [destDir]:
+ * [ExtractedFilesState.MATCH] when each file entry was extracted to a regular file (not a symbolic link) with identical
+ * bytes, [ExtractedFilesState.MISMATCH] otherwise, and [ExtractedFilesState.UNREADABLE] (logged) when the comparison
+ * throws. A matching manifest hash does not imply the extracted files still match. Only zip entries are checked; writes nothing.
  */
 fun extractedZipEntriesState(zipFilePath: Path, destDir: Path): ExtractedFilesState = try {
     FileSystems.newFileSystem(URI("jar:${zipFilePath.toUri()}"), emptyMap<String, Any>()).use { zipfs ->
