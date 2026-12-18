@@ -18,10 +18,12 @@ import com.intellij.ui.ScrollPaneFactory
 import com.intellij.ui.border.CustomLineBorder
 import com.intellij.ui.components.ActionLink
 import com.intellij.ui.treeStructure.Tree
+import com.intellij.util.concurrency.annotations.RequiresEdt
 import com.intellij.util.ui.JBUI
 import icons.AwsIcons
 import software.amazon.q.core.utils.error
 import software.amazon.q.core.utils.getLogger
+import software.amazon.q.core.utils.warn
 import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.utils.IssueGroupingStrategy
 import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.utils.IssueSeverity
 import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.utils.checkFileStillExists
@@ -42,6 +44,7 @@ import javax.swing.JLabel
 import javax.swing.JPanel
 import javax.swing.JTree
 import javax.swing.tree.DefaultMutableTreeNode
+import javax.swing.tree.DefaultTreeModel
 import javax.swing.tree.TreeCellRenderer
 import javax.swing.tree.TreePath
 
@@ -153,6 +156,21 @@ internal class CodeWhispererCodeScanResultsView(private val project: Project) : 
     }
 
     fun getCodeScanTree() = codeScanTree
+
+    /**
+     * Redraws [nodes] in the results tree. The tree's model is a DefaultTreeModel: the one the tree starts with, or the
+     * CodeWhispererCodeScanTreeModel that updateAndDisplayScanResults or refreshUIWithUpdatedModel sets. With another
+     * model this redraws nothing and logs one warning.
+     */
+    @RequiresEdt
+    fun redrawTreeNodes(nodes: List<DefaultMutableTreeNode>) {
+        val model = codeScanTree.model as? DefaultTreeModel
+        if (model == null) {
+            LOG.warn { "Did not redraw code review findings: the results tree model is ${codeScanTree.model?.javaClass?.name} (node count ${nodes.size})" }
+            return
+        }
+        nodes.forEach { model.nodeChanged(it) }
+    }
 
     /**
      * Updates the [codeScanTree] with the new tree model root and displays the same on the UI.

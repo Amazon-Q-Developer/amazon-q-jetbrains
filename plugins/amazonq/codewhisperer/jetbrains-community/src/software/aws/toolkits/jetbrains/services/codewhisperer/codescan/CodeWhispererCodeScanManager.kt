@@ -44,6 +44,7 @@ import com.intellij.ui.content.Content
 import com.intellij.ui.content.ContentManagerEvent
 import com.intellij.ui.content.ContentManagerListener
 import com.intellij.ui.treeStructure.Tree
+import com.intellij.util.concurrency.annotations.RequiresEdt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -108,7 +109,6 @@ import java.util.concurrent.atomic.AtomicBoolean
 import javax.swing.Icon
 import javax.swing.JComponent
 import javax.swing.tree.DefaultMutableTreeNode
-import javax.swing.tree.DefaultTreeModel
 import kotlin.coroutines.CoroutineContext
 
 private val LOG = getLogger<CodeWhispererCodeScanManager>()
@@ -129,7 +129,8 @@ class CodeWhispererCodeScanManager(val project: Project, private val defaultScop
     )
     private val fileNodeLookup = mutableMapOf<VirtualFile, DefaultMutableTreeNode>()
 
-    // The document listener reads this lookup on the thread that delivers the event, so every access holds its lock.
+    // Only the EDT changes this lookup: the tree builders and reset(). The document listener reads it on the thread that
+    // delivers the event, so every access holds its lock.
     private val scanNodesLookup = mutableMapOf<VirtualFile, MutableList<DefaultMutableTreeNode>>()
     private val selectedSeverityValues = IssueSeverity.entries.associate { it.displayName to true }.toMutableMap()
     private var selectedGroupingStrategy = IssueGroupingStrategy.SEVERITY
@@ -530,12 +531,17 @@ class CodeWhispererCodeScanManager(val project: Project, private val defaultScop
             )
         }
 
+    /**
+     * Removes the finding with [findingId] from the results tree and erases its range highlighter. Callers must be on
+     * the EDT, as the Ignore button and, when auto scan is on, the Apply fix button are, so the highlighter is erased
+     * before this returns.
+     */
+    @RequiresEdt
     fun removeIssueByFindingId(issue: CodeWhispererCodeScanIssue, findingId: String) {
         scanNodesOf(issue.file).forEach { node ->
             val issueNode = node.userObject as CodeWhispererCodeScanIssue
             if (issueNode.findingId == findingId) {
-                issueNode.rangeHighlighter?.textAttributes = null
-                issueNode.rangeHighlighter?.dispose()
+                removeHighlightersOnEdt(listOfNotNull(issueNode.rangeHighlighter))
                 node.removeFromParent()
                 removeIssue(issue)
             }
@@ -743,30 +749,54 @@ class CodeWhispererCodeScanManager(val project: Project, private val defaultScop
     internal fun getScanTree(): Tree = codeScanResultsPanel.getCodeScanTree()
 
     /**
-     * Sets [issue] as the finding of [node] at once, and redraws the node in the results view on the EDT if the view
-     * exists. The redraw needs a DefaultTreeModel; with another tree model it is skipped and logged as a warning. The
-     * document listener calls this on the thread that delivers the event, and the view is a Swing component.
+     * Marks the finding of each of [nodes] invalid at once and drops it from the scan results. Then, on the EDT, one
+     * task erases the findings' range highlighters and, if the results view exists, a second task passes the nodes to
+     * the view's redrawTreeNodes. The document listener calls this on the thread that delivers the event, and the view
+     * and the highlighters belong to the EDT.
      */
-    internal fun updateScanNode(node: DefaultMutableTreeNode, issue: CodeWhispererCodeScanIssue) {
-        synchronized(node) {
-            node.userObject = issue
+    internal fun invalidateScanNodes(nodes: List<DefaultMutableTreeNode>) {
+        val highlighters = nodes.mapNotNull { node ->
+            val issue = node.userObject as CodeWhispererCodeScanIssue
+            setFinding(node, issue.copy(isInvalid = true))
+            removeIssue(issue)
+            issue.rangeHighlighter
         }
-        if (codeScanResultsPanelLazy.isInitialized()) {
-            updateResultsViewOnEdt {
-                val model = getCodeScanTree().model
-                if (model is DefaultTreeModel) {
-                    model.nodeChanged(node)
-                } else {
-                    LOG.warn { "Did not redraw a code review finding: the results tree model is ${model?.javaClass?.name}" }
-                }
+        removeHighlightersOnEdt(highlighters)
+        redrawNodes(nodes)
+    }
+
+    // The results tree's cell renderer reads a node's finding under the same lock.
+    private fun setFinding(node: DefaultMutableTreeNode, issue: CodeWhispererCodeScanIssue) = synchronized(node) {
+        node.userObject = issue
+    }
+
+    // Passes [nodes] to the results view's redrawTreeNodes in one update on the EDT, if the view exists.
+    private fun redrawNodes(nodes: List<DefaultMutableTreeNode>) {
+        if (nodes.isEmpty() || !codeScanResultsPanelLazy.isInitialized()) return
+        updateResultsViewOnEdt { redrawTreeNodes(nodes) }
+    }
+
+    /**
+     * Clears and disposes each of [highlighters] in one task on the EDT, unless it is no longer valid (already
+     * disposed, or invalidated by an edit): at once on the EDT, later from another thread. Highlighters are added on
+     * the EDT (see addRangeHighlighter), and the document listener runs on the thread that delivers the event.
+     */
+    private fun removeHighlightersOnEdt(highlighters: List<RangeHighlighterEx>) {
+        if (highlighters.isEmpty()) return
+        runInEdt(ModalityState.any()) {
+            highlighters.filter { it.isValid }.forEach { highlighter ->
+                highlighter.textAttributes = null
+                highlighter.dispose()
             }
         }
     }
 
     /**
-     * Updates the scan nodes in a [file] with the new text range.
+     * Updates the scan nodes in a [file] with the new text range. Each moved finding changes at once and, if the
+     * results view exists, the moved nodes go to the view's redrawTreeNodes together in one update on the EDT.
      */
     fun updateScanNodes(file: VirtualFile) {
+        val movedNodes = mutableListOf<DefaultMutableTreeNode>()
         scanNodesOf(file).forEach { node ->
             val issue = node.userObject as CodeWhispererCodeScanIssue
             val newRange = issue.rangeHighlighter?.range
@@ -774,10 +804,12 @@ class CodeWhispererCodeScanManager(val project: Project, private val defaultScop
             // Check if the location of the issue is changed and only update the valid nodes.
             if (newRange != null && oldRange != newRange && !issue.isInvalid) {
                 val newIssue = issue.copyRange(newRange)
-                updateScanNode(node, newIssue)
+                setFinding(node, newIssue)
                 updateIssue(newIssue)
+                movedNodes.add(node)
             }
         }
+        redrawNodes(movedNodes)
     }
 
     /**
@@ -822,7 +854,12 @@ class CodeWhispererCodeScanManager(val project: Project, private val defaultScop
 
     private fun Content.isCodeScanView() = component == codeScanResultsPanel
 
-    private fun reset() = runInEdt {
+    /**
+     * Clears the results tree, the file node lookup and the scan node lookup on the EDT, and disposes the range
+     * highlighter of every node that was in the scan node lookup. Runs when the results tab is removed.
+     */
+    @VisibleForTesting
+    internal fun reset() = runInEdt {
         // clear the codeScanTreeNodeRoot
         synchronized(codeScanTreeNodeRoot) {
             codeScanTreeNodeRoot.removeAllChildren()
@@ -830,14 +867,16 @@ class CodeWhispererCodeScanManager(val project: Project, private val defaultScop
         severityNodeLookup.onEach { (_, node) ->
             node.removeAllChildren()
         }
-        // Erase all range highlighter before cleaning up.
-        val scanNodes = synchronized(scanNodesLookup) { scanNodesLookup.values.flatten() }
+        synchronized(fileNodeLookup) {
+            fileNodeLookup.clear()
+        }
+        // Take every node out of the lookup in one step, then erase their range highlighters outside the lock.
+        val scanNodes = synchronized(scanNodesLookup) {
+            scanNodesLookup.values.flatten().also { scanNodesLookup.clear() }
+        }
         scanNodes.forEach { node ->
             val issue = node.userObject as CodeWhispererCodeScanIssue
             issue.rangeHighlighter?.dispose()
-        }
-        synchronized(scanNodesLookup) {
-            scanNodesLookup.clear()
         }
     }
 

@@ -9,7 +9,6 @@ import com.intellij.openapi.command.WriteCommandAction
 import com.intellij.openapi.editor.Document
 import com.intellij.openapi.editor.event.DocumentEvent
 import com.intellij.openapi.editor.event.DocumentListener
-import com.intellij.openapi.editor.impl.DocumentMarkupModel
 import com.intellij.openapi.fileEditor.FileDocumentManager
 import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.util.TextRange
@@ -173,17 +172,58 @@ class CodeWhispererCodeScanDocumentListenerTest : CodeWhispererCodeScanTestBase(
     @Test
     fun `inserting lines above a highlighted finding moves the finding to its highlighted range`() {
         val (finding, document) = renderFinding()
-        // In the IDE, a finding shown in an editor has a range highlighter, which moves with the text it marks.
-        val highlighter = runInEdtAndGet {
-            checkNotNull(finding.addRangeHighlighter(DocumentMarkupModel.forDocument(document, project, true)))
-        }
-        finding.rangeHighlighter = highlighter
+        val highlighter = highlight(finding, document)
+        project.replaceService(CodeWhispererCodeScanManager::class.java, scanManagerSpy, disposableRule.disposable)
         val event = edit(document) { insertString(0, "\n\n") }
 
         listener.documentChanged(event)
 
         assertThat(renderedFinding().textRange).isEqualTo(TextRange(highlighter.startOffset, highlighter.endOffset))
         assertThat(renderedFinding().startLine).isEqualTo(finding.startLine + 2)
+        // Moving a highlighted finding does not call getScanTree() on this thread either.
+        verify(scanManagerSpy, never()).getScanTree()
+    }
+
+    @Test
+    fun `typing inside a highlighted finding marks it invalid at once and disposes its highlighter on the EDT`() {
+        val (finding, document) = renderFinding()
+        val highlighter = highlight(finding, document)
+        val node = renderedNode()
+        val insideFinding = checkNotNull(finding.textRange).startOffset + 1
+        val event = edit(document) { insertString(insideFinding, "x") }
+
+        whileEdtIsHeld {
+            listener.documentChanged(event)
+            // The finding changes on this thread. The highlighter is removed on the EDT, which is still held here.
+            assertThat((node.userObject as CodeWhispererCodeScanIssue).isInvalid).isTrue()
+            assertThat(highlighter.isValid).isTrue()
+        }
+
+        // Queued after the removal that the listener sent to the EDT, so it runs after that removal.
+        runOnEdtInAnyModality {}
+        assertThat(highlighter.isValid).isFalse()
+    }
+
+    @Test
+    fun `a change to the selected file with findings moves the finding and still schedules an auto scan`() {
+        val (finding, document) = renderFinding()
+        project.replaceService(CodeWhispererCodeScanManager::class.java, scanManagerSpy, disposableRule.disposable)
+        doNothing().whenever(scanManagerSpy).createDebouncedRunCodeScan(any(), any(), any(), any())
+        ApplicationManager.getApplication().replaceService(
+            CodeWhispererExplorerActionManager::class.java,
+            mock {
+                on { isAutoEnabledForCodeScan() } doReturn true
+                on { checkActiveCodeWhispererConnectionType(any()) } doReturn CodeWhispererLoginType.Accountless
+            },
+            disposableRule.disposable
+        )
+        runInEdtAndWait { projectRule.fixture.openFileInEditor(finding.file) }
+        val event = edit(document) { insertString(0, "\n") }
+
+        listener.documentChanged(event)
+
+        assertThat(renderedFinding().startLine).isEqualTo(finding.startLine + 1)
+        verify(scanManagerSpy).createDebouncedRunCodeScan(eq(CodeWhispererConstants.CodeAnalysisScope.FILE), any(), any(), any())
     }
 
     private fun renderFinding(): Pair<CodeWhispererCodeScanIssue, Document> {
@@ -196,12 +236,14 @@ class CodeWhispererCodeScanDocumentListenerTest : CodeWhispererCodeScanTestBase(
     }
 
     // Reads the results tree on the EDT. Only the listener call has to run on the thread without read access.
-    private fun renderedFinding(): CodeWhispererCodeScanIssue = runInEdtAndGet {
+    private fun renderedNode(): DefaultMutableTreeNode = runInEdtAndGet {
         val root = scanManager.getScanTree().model.root as DefaultMutableTreeNode
         root.depthFirstEnumeration().toList()
-            .mapNotNull { (it as DefaultMutableTreeNode).userObject as? CodeWhispererCodeScanIssue }
-            .single()
+            .map { it as DefaultMutableTreeNode }
+            .single { it.userObject is CodeWhispererCodeScanIssue }
     }
+
+    private fun renderedFinding(): CodeWhispererCodeScanIssue = renderedNode().userObject as CodeWhispererCodeScanIssue
 
     private fun documentOf(file: VirtualFile): Document =
         checkNotNull(runReadActionBlocking { FileDocumentManager.getInstance().getDocument(file) }) { "No document for ${file.name}" }
