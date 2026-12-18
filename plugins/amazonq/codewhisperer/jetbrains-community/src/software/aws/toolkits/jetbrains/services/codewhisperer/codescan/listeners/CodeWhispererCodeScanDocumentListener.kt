@@ -16,15 +16,13 @@ import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.CodeWhisp
 import software.aws.toolkits.jetbrains.services.codewhisperer.explorer.CodeWhispererExplorerActionManager
 import software.aws.toolkits.jetbrains.services.codewhisperer.explorer.isUserBuilderId
 import software.aws.toolkits.jetbrains.services.codewhisperer.util.CodeWhispererConstants
-import javax.swing.tree.TreePath
 
 internal class CodeWhispererCodeScanDocumentListener(val project: Project) : DocumentListener {
 
     override fun documentChanged(event: DocumentEvent) {
         val file = FileDocumentManager.getInstance().getFile(event.document) ?: return
         val scanManager = CodeWhispererCodeScanManager.getInstance(project)
-        // The finding updates read the results tree, and getScanTree() builds the results view on first use.
-        // A document with no scan nodes, such as the terminal's output, skips them.
+        // A document with no scan nodes, such as the terminal's output, has no findings to update.
         if (scanManager.hasScanNodes(file)) {
             updateFindings(scanManager, file, event)
         }
@@ -39,8 +37,10 @@ internal class CodeWhispererCodeScanDocumentListener(val project: Project) : Doc
         }
     }
 
+    // Changes the findings in the scan nodes through the scan manager, which touches the results view only on the EDT,
+    // because this listener runs on the thread that delivers the event. As before, the range highlighter of a finding
+    // that the edit invalidates is cleared and disposed here, on that thread.
     private fun updateFindings(scanManager: CodeWhispererCodeScanManager, file: VirtualFile, event: DocumentEvent) {
-        val treeModel = scanManager.getScanTree().model
         val deletedLineCount = event.oldFragment.toString().count { it == '\n' }
         val insertedLineCount = event.newFragment.toString().count { it == '\n' }
 
@@ -51,13 +51,11 @@ internal class CodeWhispererCodeScanDocumentListener(val project: Project) : Doc
         }
 
         val editedTextRange = TextRange(event.offset, event.offset + event.oldLength)
-        scanManager.updateScanNodesForOffSet(file, event.document, lineOffset, editedTextRange)
+        scanManager.updateScanNodesForOffSet(event.document, lineOffset, editedTextRange)
         val nodes = scanManager.getOverlappingScanNodes(file, editedTextRange)
         nodes.forEach {
             val issue = it.userObject as CodeWhispererCodeScanIssue
-            synchronized(it) {
-                treeModel.valueForPathChanged(TreePath(it.path), issue.copy(isInvalid = true))
-            }
+            scanManager.updateScanNode(it, issue.copy(isInvalid = true))
             issue.rangeHighlighter?.textAttributes = null
             issue.rangeHighlighter?.dispose()
             scanManager.removeIssue(issue)

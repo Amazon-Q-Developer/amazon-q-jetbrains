@@ -9,8 +9,10 @@ import com.intellij.openapi.command.WriteCommandAction
 import com.intellij.openapi.editor.Document
 import com.intellij.openapi.editor.event.DocumentEvent
 import com.intellij.openapi.editor.event.DocumentListener
+import com.intellij.openapi.editor.impl.DocumentMarkupModel
 import com.intellij.openapi.fileEditor.FileDocumentManager
 import com.intellij.openapi.util.Disposer
+import com.intellij.openapi.util.TextRange
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.testFramework.LightVirtualFile
 import com.intellij.testFramework.replaceService
@@ -78,9 +80,9 @@ class CodeWhispererCodeScanDocumentListenerTest : CodeWhispererCodeScanTestBase(
 
         listener.documentChanged(event)
 
-        // getScanTree() builds the results view on first use, so this change must not build it.
+        // getScanTree() builds the results view if it does not exist yet, so the listener must not call it.
         verify(scanManagerSpy, never()).getScanTree()
-        verify(scanManagerSpy, never()).updateScanNodesForOffSet(any(), any(), any(), any())
+        verify(scanManagerSpy, never()).updateScanNodesForOffSet(any(), any(), any())
         verify(scanManagerSpy, never()).getOverlappingScanNodes(any(), any())
         verify(scanManagerSpy, never()).updateScanNodes(any())
     }
@@ -151,6 +153,37 @@ class CodeWhispererCodeScanDocumentListenerTest : CodeWhispererCodeScanTestBase(
         listener.documentChanged(event)
 
         assertThat(renderedFinding().isInvalid).isTrue()
+    }
+
+    @Test
+    fun `typing inside a finding marks it invalid without calling getScanTree`() {
+        val (finding, document) = renderFinding()
+        project.replaceService(CodeWhispererCodeScanManager::class.java, scanManagerSpy, disposableRule.disposable)
+        val insideFinding = checkNotNull(finding.textRange).startOffset + 1
+        val event = edit(document) { insertString(insideFinding, "x") }
+
+        listener.documentChanged(event)
+
+        // The listener runs on the thread that delivers the event, and the results tree belongs to the EDT.
+        verify(scanManagerSpy, never()).getScanTree()
+        // The change still reached the finding, so the check above did not pass because the listener did nothing.
+        assertThat(renderedFinding().isInvalid).isTrue()
+    }
+
+    @Test
+    fun `inserting lines above a highlighted finding moves the finding to its highlighted range`() {
+        val (finding, document) = renderFinding()
+        // In the IDE, a finding shown in an editor has a range highlighter, which moves with the text it marks.
+        val highlighter = runInEdtAndGet {
+            checkNotNull(finding.addRangeHighlighter(DocumentMarkupModel.forDocument(document, project, true)))
+        }
+        finding.rangeHighlighter = highlighter
+        val event = edit(document) { insertString(0, "\n\n") }
+
+        listener.documentChanged(event)
+
+        assertThat(renderedFinding().textRange).isEqualTo(TextRange(highlighter.startOffset, highlighter.endOffset))
+        assertThat(renderedFinding().startLine).isEqualTo(finding.startLine + 2)
     }
 
     private fun renderFinding(): Pair<CodeWhispererCodeScanIssue, Document> {
