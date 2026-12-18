@@ -4,25 +4,39 @@
 package software.aws.toolkits.jetbrains.services.codewhisperer.codescan.listeners
 
 import com.intellij.openapi.application.ApplicationManager
-import com.intellij.openapi.application.runReadAction
+import com.intellij.openapi.application.runReadActionBlocking
 import com.intellij.openapi.command.WriteCommandAction
 import com.intellij.openapi.editor.Document
 import com.intellij.openapi.editor.event.DocumentEvent
 import com.intellij.openapi.editor.event.DocumentListener
 import com.intellij.openapi.fileEditor.FileDocumentManager
+import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.testFramework.LightVirtualFile
+import com.intellij.testFramework.replaceService
+import com.intellij.testFramework.runInEdtAndGet
 import com.intellij.testFramework.runInEdtAndWait
 import kotlinx.coroutines.runBlocking
 import org.assertj.core.api.Assertions.assertThat
 import org.assertj.core.api.Assertions.assertThatCode
 import org.junit.Before
 import org.junit.Test
+import org.mockito.kotlin.any
+import org.mockito.kotlin.doNothing
+import org.mockito.kotlin.doReturn
+import org.mockito.kotlin.eq
+import org.mockito.kotlin.mock
+import org.mockito.kotlin.never
+import org.mockito.kotlin.verify
+import org.mockito.kotlin.whenever
 import software.amazon.q.jetbrains.utils.rules.CodeInsightTestFixtureRule
 import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.CodeWhispererCodeScanIssue
 import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.CodeWhispererCodeScanManager
 import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.CodeWhispererCodeScanTestBase
 import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.utils.IssueSeverity
+import software.aws.toolkits.jetbrains.services.codewhisperer.credentials.CodeWhispererLoginType
+import software.aws.toolkits.jetbrains.services.codewhisperer.explorer.CodeWhispererExplorerActionManager
+import software.aws.toolkits.jetbrains.services.codewhisperer.util.CodeWhispererConstants
 import javax.swing.tree.DefaultMutableTreeNode
 
 /**
@@ -38,8 +52,6 @@ class CodeWhispererCodeScanDocumentListenerTest : CodeWhispererCodeScanTestBase(
     fun createListener() {
         scanManager = CodeWhispererCodeScanManager.getInstance(project)
         listener = CodeWhispererCodeScanDocumentListener(project)
-        // The listener reads the results tree. Create its Swing view on the EDT, as the IDE does.
-        runInEdtAndWait { scanManager.getScanTree() }
         assertThat(ApplicationManager.getApplication().isReadAccessAllowed).isFalse()
     }
 
@@ -56,6 +68,45 @@ class CodeWhispererCodeScanDocumentListenerTest : CodeWhispererCodeScanTestBase(
     }
 
     @Test
+    fun `a change to a document without findings skips the finding updates`() {
+        project.replaceService(CodeWhispererCodeScanManager::class.java, scanManagerSpy, disposableRule.disposable)
+        val file = LightVirtualFile("output.txt", reviewedText())
+        val document = documentOf(file)
+        // Without a file, the listener would return before the code under test.
+        assertThat(FileDocumentManager.getInstance().getFile(document)).isSameAs(file)
+        val event = edit(document) { insertString(0, "\n") }
+
+        listener.documentChanged(event)
+
+        // getScanTree() builds the results view on first use, so this change must not build it.
+        verify(scanManagerSpy, never()).getScanTree()
+        verify(scanManagerSpy, never()).updateScanNodesForOffSet(any(), any(), any(), any())
+        verify(scanManagerSpy, never()).getOverlappingScanNodes(any(), any())
+        verify(scanManagerSpy, never()).updateScanNodes(any())
+    }
+
+    @Test
+    fun `a change to the selected file without findings still schedules an auto scan`() {
+        project.replaceService(CodeWhispererCodeScanManager::class.java, scanManagerSpy, disposableRule.disposable)
+        doNothing().whenever(scanManagerSpy).createDebouncedRunCodeScan(any(), any(), any(), any())
+        ApplicationManager.getApplication().replaceService(
+            CodeWhispererExplorerActionManager::class.java,
+            mock {
+                on { isAutoEnabledForCodeScan() } doReturn true
+                on { checkActiveCodeWhispererConnectionType(any()) } doReturn CodeWhispererLoginType.Accountless
+            },
+            disposableRule.disposable
+        )
+        val file = projectRule.fixture.addFileToProject("selected.txt", reviewedText()).virtualFile
+        runInEdtAndWait { projectRule.fixture.openFileInEditor(file) }
+        val event = edit(documentOf(file)) { insertString(0, "\n") }
+
+        listener.documentChanged(event)
+
+        verify(scanManagerSpy).createDebouncedRunCodeScan(eq(CodeWhispererConstants.CodeAnalysisScope.FILE), any(), any(), any())
+    }
+
+    @Test
     fun `inserting lines above a finding moves the finding down by the inserted line count`() {
         val (finding, document) = renderFinding()
         val event = edit(document) { insertString(0, "\n\n") }
@@ -67,7 +118,7 @@ class CodeWhispererCodeScanDocumentListenerTest : CodeWhispererCodeScanTestBase(
     }
 
     @Test
-    fun `inserting a line below a finding leaves the finding in place`() {
+    fun `inserting a line at the start of the line after a multi-line finding leaves the finding in place`() {
         val (finding, document) = renderFinding()
         // Issue lines are 1-based and document lines 0-based, so this offset is the start of the line after the finding.
         val belowFinding = document.getLineStartOffset(finding.endLine)
@@ -111,30 +162,32 @@ class CodeWhispererCodeScanDocumentListenerTest : CodeWhispererCodeScanTestBase(
         return finding to documentOf(file)
     }
 
-    private fun renderedFinding(): CodeWhispererCodeScanIssue {
+    // Reads the results tree on the EDT. Only the listener call has to run on the thread without read access.
+    private fun renderedFinding(): CodeWhispererCodeScanIssue = runInEdtAndGet {
         val root = scanManager.getScanTree().model.root as DefaultMutableTreeNode
-        return root.depthFirstEnumeration().toList()
+        root.depthFirstEnumeration().toList()
             .mapNotNull { (it as DefaultMutableTreeNode).userObject as? CodeWhispererCodeScanIssue }
             .single()
     }
 
     private fun documentOf(file: VirtualFile): Document =
-        checkNotNull(runReadAction { FileDocumentManager.getInstance().getDocument(file) }) { "No document for ${file.name}" }
+        checkNotNull(runReadActionBlocking { FileDocumentManager.getInstance().getDocument(file) }) { "No document for ${file.name}" }
 
     // Makes the edit in a write action on the EDT and returns the event the platform sent for it. The document
     // already holds the change, as it does when the IDE calls the listener.
     private fun edit(document: Document, change: Document.() -> Unit): DocumentEvent {
         var event: DocumentEvent? = null
+        val captureScope = Disposer.newDisposable()
         val capture = object : DocumentListener {
             override fun documentChanged(e: DocumentEvent) {
                 event = e
             }
         }
-        document.addDocumentListener(capture)
+        document.addDocumentListener(capture, captureScope)
         try {
             runInEdtAndWait { WriteCommandAction.runWriteCommandAction(project) { document.change() } }
         } finally {
-            document.removeDocumentListener(capture)
+            Disposer.dispose(captureScope)
         }
         return checkNotNull(event) { "The edit sent no document event" }
     }
