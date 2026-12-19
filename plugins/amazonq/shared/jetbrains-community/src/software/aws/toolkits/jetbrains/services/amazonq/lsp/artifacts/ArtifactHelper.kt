@@ -86,6 +86,11 @@ class ArtifactHelper(private val lspArtifactsPath: Path = DEFAULT_ARTIFACT_PATH,
             .sortedByDescending { (_, semVer) -> semVer }
     }
 
+    /**
+     * Returns true when the cached folder for [targetVersion] holds every file in [target] contents with a matching
+     * manifest hash and matching extracted entries, re-extracting an archive once if its extracted files do not match.
+     * Otherwise returns false, deleting any mismatched folder so the caller re-downloads.
+     */
     fun getExistingLspArtifacts(targetVersion: Version, target: VersionTarget): Boolean {
         if (target.contents == null) return false
 
@@ -97,6 +102,8 @@ class ArtifactHelper(private val lspArtifactsPath: Path = DEFAULT_ARTIFACT_PATH,
                 val filePath = localLSPPath.resolve(filename)
                 !filePath.exists() || !validateFileHash(filePath, content.hashes?.firstOrNull())
             } ?: false
+        } || target.contents.any { content ->
+            content.filename?.let { filename -> !ensureExtractedFilesMatch(localLSPPath.resolve(filename), localLSPPath) } ?: false
         }
 
         if (hasInvalidFiles) {
@@ -108,6 +115,26 @@ class ArtifactHelper(private val lspArtifactsPath: Path = DEFAULT_ARTIFACT_PATH,
             }
         }
         return !hasInvalidFiles
+    }
+
+    /**
+     * Returns true when the files extracted from [archive] under [folder] match its entries, re-extracting once on a
+     * mismatch. Returns false when [extractedZipEntriesState] returns [ExtractedFilesState.UNREADABLE], or when
+     * re-extraction does not produce a match.
+     */
+    private fun ensureExtractedFilesMatch(archive: Path, folder: Path): Boolean = when (extractedZipEntriesState(archive, folder)) {
+        ExtractedFilesState.MATCH -> true
+        ExtractedFilesState.UNREADABLE -> false
+        ExtractedFilesState.MISMATCH -> {
+            logger.info { "Extracted LSP files at $folder do not match archive ${archive.fileName}; extracting it again" }
+            try {
+                extractZipFile(archive, folder)
+                extractedZipEntriesState(archive, folder) == ExtractedFilesState.MATCH
+            } catch (e: Exception) {
+                logger.warn(e) { "Failed to extract archive ${archive.fileName} again at $folder" }
+                false
+            }
+        }
     }
 
     @Suppress("RedundantSuspendModifier")

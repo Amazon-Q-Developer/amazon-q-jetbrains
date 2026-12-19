@@ -90,11 +90,8 @@ class ArtifactManager @NonInjectable internal constructor(private val manifestFe
                             artifactHelper.removeDelistedVersions(lspVersions.deListedVersions)
 
                             if (lspVersions.inRangeVersions.isEmpty()) {
-                                // No versions are found which are in the given range. Fallback to local lsp artifacts.
-                                val localLspArtifacts = artifactHelper.getAllLocalLspArtifactsWithinManifestRange(DEFAULT_VERSION_RANGE)
-                                if (localLspArtifacts.isNotEmpty()) {
-                                    return@async localLspArtifacts.first().first
-                                }
+                                // The manifest lists no version in range, so it has no hashes to check a local version
+                                // folder against. The catch below falls back to the bundled assets.
                                 throw LspException("Language server versions not found in manifest.", LspException.ErrorCode.NO_COMPATIBLE_LSP_VERSION)
                             }
 
