@@ -158,9 +158,7 @@ internal class CodeWhispererCodeScanResultsView(private val project: Project) : 
     fun getCodeScanTree() = codeScanTree
 
     /**
-     * Redraws [nodes] in the results tree. The tree's model is a DefaultTreeModel: the one the tree starts with, or the
-     * CodeWhispererCodeScanTreeModel that updateAndDisplayScanResults or refreshUIWithUpdatedModel sets. With another
-     * model this redraws nothing and logs one warning.
+     * Redraws [nodes] if the tree's model is a DefaultTreeModel. With another model, logs a warning and redraws nothing.
      */
     @RequiresEdt
     fun redrawTreeNodes(nodes: List<DefaultMutableTreeNode>) {

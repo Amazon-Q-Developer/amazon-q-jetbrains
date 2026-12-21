@@ -36,8 +36,7 @@ internal class CodeWhispererCodeScanDocumentListener(val project: Project) : Doc
         }
     }
 
-    // Changes the findings in the scan nodes through the scan manager, which changes the results view and the range
-    // highlighters only on the EDT, because this listener runs on the thread that delivers the event.
+    // Updates the findings through the scan manager, which changes the results view and highlighters only on the EDT.
     private fun updateFindings(scanManager: CodeWhispererCodeScanManager, file: VirtualFile, event: DocumentEvent) {
         val deletedLineCount = event.oldFragment.toString().count { it == '\n' }
         val insertedLineCount = event.newFragment.toString().count { it == '\n' }

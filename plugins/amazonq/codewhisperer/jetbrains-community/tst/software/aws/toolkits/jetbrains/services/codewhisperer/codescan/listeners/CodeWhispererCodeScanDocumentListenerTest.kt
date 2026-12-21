@@ -163,7 +163,6 @@ class CodeWhispererCodeScanDocumentListenerTest : CodeWhispererCodeScanTestBase(
 
         listener.documentChanged(event)
 
-        // The listener runs on the thread that delivers the event, and the results tree belongs to the EDT.
         verify(scanManagerSpy, never()).getScanTree()
         // The change still reached the finding, so the check above did not pass because the listener did nothing.
         assertThat(renderedFinding().isInvalid).isTrue()
@@ -180,7 +179,6 @@ class CodeWhispererCodeScanDocumentListenerTest : CodeWhispererCodeScanTestBase(
 
         assertThat(renderedFinding().textRange).isEqualTo(TextRange(highlighter.startOffset, highlighter.endOffset))
         assertThat(renderedFinding().startLine).isEqualTo(finding.startLine + 2)
-        // Moving a highlighted finding does not call getScanTree() on this thread either.
         verify(scanManagerSpy, never()).getScanTree()
     }
 
@@ -199,7 +197,6 @@ class CodeWhispererCodeScanDocumentListenerTest : CodeWhispererCodeScanTestBase(
             assertThat(highlighter.isValid).isTrue()
         }
 
-        // Queued after the removal that the listener sent to the EDT, so it runs after that removal.
         runOnEdtInAnyModality {}
         assertThat(highlighter.isValid).isFalse()
     }

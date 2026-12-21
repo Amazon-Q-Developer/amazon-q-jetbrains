@@ -532,9 +532,7 @@ class CodeWhispererCodeScanManager(val project: Project, private val defaultScop
         }
 
     /**
-     * Removes the finding with [findingId] from the results tree and erases its range highlighter. Callers must be on
-     * the EDT, as the Ignore button and, when auto scan is on, the Apply fix button are, so the highlighter is erased
-     * before this returns.
+     * Removes the finding with [findingId] in [issue]'s file from the results tree and erases its range highlighter.
      */
     @RequiresEdt
     fun removeIssueByFindingId(issue: CodeWhispererCodeScanIssue, findingId: String) {
@@ -735,24 +733,16 @@ class CodeWhispererCodeScanManager(val project: Project, private val defaultScop
      */
     internal fun hasScanNodes(file: VirtualFile): Boolean = synchronized(scanNodesLookup) { !scanNodesLookup[file].isNullOrEmpty() }
 
-    /**
-     * Returns a copy of the scan nodes for [file], taken under the lookup's lock.
-     */
     private fun scanNodesOf(file: VirtualFile): List<DefaultMutableTreeNode> = synchronized(scanNodesLookup) {
         scanNodesLookup[file]?.toList().orEmpty()
     }
 
-    /**
-     * Returns the results tree. Builds the results view, a Swing component, if no other code built it first.
-     */
     @TestOnly
     internal fun getScanTree(): Tree = codeScanResultsPanel.getCodeScanTree()
 
     /**
-     * Marks the finding of each of [nodes] invalid at once and drops it from the scan results. Then, on the EDT, one
-     * task erases the findings' range highlighters and, if the results view exists, a second task passes the nodes to
-     * the view's redrawTreeNodes. The document listener calls this on the thread that delivers the event, and the view
-     * and the highlighters belong to the EDT.
+     * Marks each node's finding invalid and drops it from the scan results at once; highlighters and an existing view
+     * change only on the EDT.
      */
     internal fun invalidateScanNodes(nodes: List<DefaultMutableTreeNode>) {
         val highlighters = nodes.mapNotNull { node ->
@@ -770,16 +760,13 @@ class CodeWhispererCodeScanManager(val project: Project, private val defaultScop
         node.userObject = issue
     }
 
-    // Passes [nodes] to the results view's redrawTreeNodes in one update on the EDT, if the view exists.
     private fun redrawNodes(nodes: List<DefaultMutableTreeNode>) {
         if (nodes.isEmpty() || !codeScanResultsPanelLazy.isInitialized()) return
         updateResultsViewOnEdt { redrawTreeNodes(nodes) }
     }
 
     /**
-     * Clears and disposes each of [highlighters] in one task on the EDT, unless it is no longer valid (already
-     * disposed, or invalidated by an edit): at once on the EDT, later from another thread. Highlighters are added on
-     * the EDT (see addRangeHighlighter), and the document listener runs on the thread that delivers the event.
+     * Clears and disposes each still-valid highlighter in one EDT task: at once on the EDT, later from another thread.
      */
     private fun removeHighlightersOnEdt(highlighters: List<RangeHighlighterEx>) {
         if (highlighters.isEmpty()) return
@@ -792,8 +779,7 @@ class CodeWhispererCodeScanManager(val project: Project, private val defaultScop
     }
 
     /**
-     * Updates the scan nodes in a [file] with the new text range. Each moved finding changes at once and, if the
-     * results view exists, the moved nodes go to the view's redrawTreeNodes together in one update on the EDT.
+     * Updates the scan nodes in a [file] with the new text range.
      */
     fun updateScanNodes(file: VirtualFile) {
         val movedNodes = mutableListOf<DefaultMutableTreeNode>()
@@ -813,8 +799,7 @@ class CodeWhispererCodeScanManager(val project: Project, private val defaultScop
     }
 
     /**
-     * [document] is the document that changed, and this updates the scan nodes of its file. The caller passes the
-     * document because looking it up from its file needs read access, and a document listener can run without it.
+     * Updates the scan nodes of [document]'s file. Takes the document, as a file's document lookup needs read access.
      */
     fun updateScanNodesForOffSet(document: Document, lineOffset: Int, editedTextRange: TextRange) {
         val file = FileDocumentManager.getInstance().getFile(document) ?: return
@@ -855,8 +840,7 @@ class CodeWhispererCodeScanManager(val project: Project, private val defaultScop
     private fun Content.isCodeScanView() = component == codeScanResultsPanel
 
     /**
-     * Clears the results tree, the file node lookup and the scan node lookup on the EDT, and disposes the range
-     * highlighter of every node that was in the scan node lookup. Runs when the results tab is removed.
+     * On the EDT, clears the results tree and the file and scan node lookups, and disposes the scan nodes' highlighters.
      */
     @VisibleForTesting
     internal fun reset() = runInEdt {
@@ -1134,9 +1118,6 @@ class CodeWhispererCodeScanManager(val project: Project, private val defaultScop
     @TestOnly
     internal fun isResultsViewBuilt(): Boolean = codeScanResultsPanelLazy.isInitialized()
 
-    /**
-     * Returns the results view. Builds it if no other code built it first.
-     */
     @TestOnly
     internal fun getResultsView(): JComponent = codeScanResultsPanel
 

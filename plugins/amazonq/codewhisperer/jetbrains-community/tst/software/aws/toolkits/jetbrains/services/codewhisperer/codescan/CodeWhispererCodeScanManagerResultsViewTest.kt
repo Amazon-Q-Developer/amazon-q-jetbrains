@@ -39,11 +39,8 @@ import javax.swing.tree.TreeNode
 import kotlin.coroutines.EmptyCoroutineContext
 
 /**
- * Scan start, stop and failure run on background threads, the document listener runs on the thread that delivers the
- * event, and the results view is a Swing component. Most of these tests make those view changes from the test thread
- * and check that only the EDT builds or redraws the view, and what the view then shows. They also check what
- * invalidateScanNodes, reset() and removeIssueByFindingId dispose. Two tests make their change on the EDT, as their
- * comments explain.
+ * Checks that only the EDT builds or redraws the results view, what it shows, and which range highlighters are disposed.
+ * In these tests, an empty runOnEdtInAnyModality {} runs after the tasks that the code before it sent to the EDT.
  */
 class CodeWhispererCodeScanManagerResultsViewTest : CodeWhispererCodeScanTestBase(CodeInsightTestFixtureRule()) {
 
@@ -59,7 +56,7 @@ class CodeWhispererCodeScanManagerResultsViewTest : CodeWhispererCodeScanTestBas
 
     @Test
     fun `a failed scan builds the results view on the EDT`() {
-        // handleException shows this message for an IllegalStateException.
+        // handleException shows this message for the IllegalStateException that failScan passes.
         assertResultsViewBuiltOnEdt(shows = message("codewhisperer.codescan.cannot_read_file")) { manager -> failScan(manager) }
     }
 
@@ -78,13 +75,11 @@ class CodeWhispererCodeScanManagerResultsViewTest : CodeWhispererCodeScanTestBas
         // Stopping a scan shows the stopping indicator first, then cancels the scan.
         val manager = newScanManager()
         manager.showScanStopping()
-        // Queued after the change that showScanStopping sent to the EDT, so it runs after that change.
         runOnEdtInAnyModality {}
         assertThat(shownTexts(manager)).contains(message("codewhisperer.codescan.stopping_scan"))
 
         cancelScan(manager)
 
-        // Queued after the change that the cancellation sent to the EDT, so it runs after that change.
         runOnEdtInAnyModality {}
         assertThat(shownTexts(manager))
             .contains(message("codewhisperer.codescan.run_scan_info"))
@@ -136,7 +131,6 @@ class CodeWhispererCodeScanManagerResultsViewTest : CodeWhispererCodeScanTestBas
 
         manager.invalidateScanNodes(listOf(node))
 
-        // Queued after any change that the invalidation sent to the EDT, so it runs after that change.
         runOnEdtInAnyModality {}
         assertThat((node.userObject as CodeWhispererCodeScanIssue).isInvalid).isTrue()
         assertThat(manager.isResultsViewBuilt()).isFalse()
@@ -162,7 +156,6 @@ class CodeWhispererCodeScanManagerResultsViewTest : CodeWhispererCodeScanTestBas
             assertThat(redrawnOnEdt).isEmpty()
         }
 
-        // Queued after the redraw that the invalidation sent to the EDT, so it runs after that redraw.
         runOnEdtInAnyModality {}
         assertThat(redrawnOnEdt).containsExactly(node to true)
     }
@@ -171,7 +164,6 @@ class CodeWhispererCodeScanManagerResultsViewTest : CodeWhispererCodeScanTestBas
     fun `invalidating a finding on the EDT changes it without an error when the tree model is not a DefaultTreeModel`() {
         val manager = managerWithResultsView()
         val node = DefaultMutableTreeNode(finding())
-        // redrawTreeNodes redraws only through DefaultTreeModel.nodeChanged.
         val model: TreeModel = object : TreeModel by DefaultTreeModel(DefaultMutableTreeNode().apply { add(node) }) {}
         runOnEdtInAnyModality { manager.getScanTree().model = model }
 
@@ -198,14 +190,11 @@ class CodeWhispererCodeScanManagerResultsViewTest : CodeWhispererCodeScanTestBas
 
         whileEdtIsHeld {
             manager.invalidateScanNodes(nodes)
-            // The document listener reads the findings right after this call, so the changes cannot wait for the EDT.
             assertThat(nodes).allMatch { (it.userObject as CodeWhispererCodeScanIssue).isInvalid }
             assertThat(highlighters).allMatch { it.isValid }
             assertThat(highlightersErasedAtRedraw).isEmpty()
         }
 
-        // Queued after the tasks that the invalidation sent to the EDT, so it runs after them. One task erases every
-        // highlighter before the redraw task runs, so each redraw sees them all erased.
         runOnEdtInAnyModality {}
         assertThat(highlightersErasedAtRedraw).containsExactly(true, true)
     }
@@ -223,7 +212,6 @@ class CodeWhispererCodeScanManagerResultsViewTest : CodeWhispererCodeScanTestBas
             }
         }
         runOnEdtInAnyModality { manager.getScanTree().model = model }
-        // Two lines inserted above both findings move both of their range highlighters.
         runInEdtAndWait { WriteCommandAction.runWriteCommandAction(project) { document.insertString(0, "\n\n") } }
 
         whileEdtIsHeld {
@@ -234,7 +222,6 @@ class CodeWhispererCodeScanManagerResultsViewTest : CodeWhispererCodeScanTestBas
             assertThat(redrawnOnEdt).isEmpty()
         }
 
-        // Queued after the redraw that the update sent to the EDT, so it runs after that redraw.
         runOnEdtInAnyModality {}
         assertThat(redrawnOnEdt).containsExactlyInAnyOrderElementsOf(nodes.map { it to true })
     }
@@ -249,7 +236,6 @@ class CodeWhispererCodeScanManagerResultsViewTest : CodeWhispererCodeScanTestBas
 
         manager.reset()
 
-        // Queued after the reset that was sent to the EDT, so it runs after that reset.
         runOnEdtInAnyModality {}
         assertThat(highlighters).noneMatch { it.isValid }
         assertThat(manager.hasScanNodes(file)).isFalse()
@@ -303,7 +289,6 @@ class CodeWhispererCodeScanManagerResultsViewTest : CodeWhispererCodeScanTestBas
     private fun managerWithResultsView(): CodeWhispererCodeScanManager {
         val manager = newScanManager()
         manager.showScanInProgress()
-        // Queued after the change that showScanInProgress sent to the EDT, so the results view exists after it.
         runOnEdtInAnyModality {}
         return manager
     }
