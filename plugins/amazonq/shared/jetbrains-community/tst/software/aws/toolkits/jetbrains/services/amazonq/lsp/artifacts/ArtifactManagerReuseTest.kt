@@ -12,9 +12,11 @@ import io.mockk.mockk
 import io.mockk.spyk
 import kotlinx.coroutines.test.runTest
 import org.assertj.core.api.Assertions.assertThat
+import software.amazon.q.core.utils.putNextEntry
 import software.aws.toolkits.jetbrains.services.amazonq.lsp.artifacts.ArtifactManager.SupportedManifestVersionRange
 import java.nio.file.Files
 import java.nio.file.Path
+import java.util.zip.ZipOutputStream
 import kotlin.io.path.createDirectories
 import kotlin.io.path.writeText
 
@@ -67,6 +69,18 @@ class ArtifactManagerReuseTest : BasePlatformTestCase() {
         coVerify(exactly = 1) { artifactHelper.tryDownloadLspArtifacts(any(), any(), any()) }
     }
 
+    fun testFetchArtifactRepairsADifferingExtractedFileAndReusesTheCheckedFolder() = runTest {
+        val checkedFolder = createManifestVersionFolder("1.0.0")
+        checkedFolder.resolve(EXTRACTED_FILE).writeText("changed")
+        val downloadedFolder = tempDir.resolve("downloaded")
+        val artifactHelper = spyk(ArtifactHelper(tempDir, 3))
+        coEvery { artifactHelper.tryDownloadLspArtifacts(any(), any(), any()) } returns downloadedFolder
+
+        assertThat(ArtifactManager(manifestFetcher, artifactHelper).fetchArtifact(project)).isEqualTo(checkedFolder)
+        coVerify(exactly = 0) { artifactHelper.tryDownloadLspArtifacts(any(), any(), any()) }
+        assertThat(checkedFolder.resolve(EXTRACTED_FILE)).hasContent("server")
+    }
+
     fun testDeleteOlderLspArtifactsDoesNotDeleteTheKeptFolderOutsideTheNewestTwo() {
         val kept = tempDir.resolve("1.0.0").createDirectories()
         val older = tempDir.resolve("1.0.1").createDirectories()
@@ -89,10 +103,13 @@ class ArtifactManagerReuseTest : BasePlatformTestCase() {
         newest.forEach { assertThat(it).exists() }
     }
 
-    // Creates the local folder for version with a file that matches the manifest hash, and serves a manifest that lists only that version.
+    // Creates the local folder for version with an archive that matches the manifest hash and the file extracted from it,
+    // and serves a manifest that lists only that version.
     private fun createManifestVersionFolder(version: String): Path {
         val folder = tempDir.resolve(version).createDirectories()
-        val file = folder.resolve(SERVER_FILE).apply { writeText("server") }
+        val file = folder.resolve(SERVER_FILE)
+        ZipOutputStream(Files.newOutputStream(file)).use { zip -> zip.putNextEntry(EXTRACTED_FILE, "server".byteInputStream()) }
+        extractZipFile(file, folder)
         val target = VersionTarget(
             platform = getCurrentOS(),
             arch = getCurrentArchitecture(),
@@ -104,6 +121,7 @@ class ArtifactManagerReuseTest : BasePlatformTestCase() {
 
     companion object {
         private const val SERVER_FILE = "servers.zip"
+        private const val EXTRACTED_FILE = "aws-lsp-codewhisperer.js"
         private val SUPPORTED_RANGE = SupportedManifestVersionRange(
             startVersion = SemVer("1.0.0", 1, 0, 0),
             endVersion = SemVer("2.0.0", 2, 0, 0)

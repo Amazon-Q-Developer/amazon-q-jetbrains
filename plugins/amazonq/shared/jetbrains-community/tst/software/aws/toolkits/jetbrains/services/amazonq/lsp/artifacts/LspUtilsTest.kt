@@ -201,4 +201,63 @@ class LspUtilsTest {
         }
         assertThat(tempDir.resolve("outside.txt")).doesNotExist()
     }
+
+    @Test
+    fun `extractedZipEntriesState is MATCH for the files extractZipFile wrote and ignores other files`(@TempDir tempDir: Path) {
+        val (sourceZip, target) = extractedTwoFileZip(tempDir)
+        target.resolve("other.txt").writeText("not from the zip")
+
+        assertThat(extractedZipEntriesState(sourceZip, target)).isEqualTo(ExtractedFilesState.MATCH)
+    }
+
+    @Test
+    fun `extractedZipEntriesState is MISMATCH when an extracted file differs from its entry`(@TempDir tempDir: Path) {
+        val (sourceZip, target) = extractedTwoFileZip(tempDir)
+        target.resolve("dir/file2").writeText("contents2 changed")
+
+        assertThat(extractedZipEntriesState(sourceZip, target)).isEqualTo(ExtractedFilesState.MISMATCH)
+    }
+
+    @Test
+    fun `extractedZipEntriesState is MISMATCH when an extracted file is missing`(@TempDir tempDir: Path) {
+        val (sourceZip, target) = extractedTwoFileZip(tempDir)
+        Files.delete(target.resolve("file1"))
+
+        assertThat(extractedZipEntriesState(sourceZip, target)).isEqualTo(ExtractedFilesState.MISMATCH)
+    }
+
+    @Test
+    fun `extractedZipEntriesState is MISMATCH when an extracted file is replaced by a symbolic link to the same bytes`(@TempDir tempDir: Path) {
+        val (sourceZip, target) = extractedTwoFileZip(tempDir)
+        val sameBytes = tempDir.resolve("same-bytes").also { it.writeText("contents1") }
+        Files.delete(target.resolve("file1"))
+        try {
+            Files.createSymbolicLink(target.resolve("file1"), sameBytes)
+        } catch (e: Exception) {
+            assumeTrue(false, "symbolic links cannot be created here: $e")
+        }
+
+        assertThat(extractedZipEntriesState(sourceZip, target)).isEqualTo(ExtractedFilesState.MISMATCH)
+    }
+
+    @Test
+    fun `extractedZipEntriesState is UNREADABLE, not MATCH, when the archive cannot be read`(@TempDir tempDir: Path) {
+        // A file that is not a zip stands in for an archive that cannot be opened.
+        val unreadableArchive = tempDir.resolve("source.zip").also { it.writeText("not a zip") }
+        val target = tempDir.resolve("target").also { it.createDirectory() }
+
+        assertThat(extractedZipEntriesState(unreadableArchive, target)).isEqualTo(ExtractedFilesState.UNREADABLE)
+    }
+
+    // Writes a zip with a top-level and a nested file, extracts it with extractZipFile, and returns the zip and the target.
+    private fun extractedTwoFileZip(tempDir: Path): Pair<Path, Path> {
+        val target = tempDir.resolve("target").also { it.createDirectory() }
+        val sourceZip = tempDir.resolve("source.zip")
+        ZipOutputStream(Files.newOutputStream(sourceZip)).use { zip ->
+            zip.putNextEntry("file1", "contents1".byteInputStream())
+            zip.putNextEntry("dir/file2", "contents2".byteInputStream())
+        }
+        extractZipFile(sourceZip, target)
+        return sourceZip to target
+    }
 }

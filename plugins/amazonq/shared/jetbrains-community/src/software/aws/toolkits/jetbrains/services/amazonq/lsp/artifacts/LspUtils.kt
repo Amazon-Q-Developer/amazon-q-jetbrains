@@ -8,21 +8,26 @@ import com.intellij.openapi.util.text.StringUtil
 import com.intellij.util.io.DigestUtil
 import com.intellij.util.system.CpuArch
 import org.apache.commons.io.FileUtils
+import org.slf4j.LoggerFactory
 import software.amazon.q.core.utils.ZIP_PROPERTY_POSIX
 import software.amazon.q.core.utils.createParentDirectories
 import software.amazon.q.core.utils.exists
 import software.amazon.q.core.utils.hasPosixFilePermissions
+import software.amazon.q.core.utils.warn
 import software.amazon.q.jetbrains.utils.resolveZipEntryUnderRoot
 import java.io.FileNotFoundException
 import java.net.URI
 import java.nio.file.FileSystems
 import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.nio.file.Path
 import java.nio.file.Paths
 import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 import kotlin.io.path.isDirectory
 import kotlin.io.path.listDirectoryEntries
+
+private val logger = LoggerFactory.getLogger("software.aws.toolkits.jetbrains.services.amazonq.lsp.artifacts.LspUtils")
 
 fun getToolkitsCommonCacheRoot(): Path = when {
     SystemInfo.isWindows -> {
@@ -113,4 +118,39 @@ fun extractZipFile(zipFilePath: Path, destDir: Path) {
     } catch (e: Exception) {
         throw LspException("Failed to extract zip file: ${e.message}", LspException.ErrorCode.UNZIP_FAILED, cause = e)
     }
+}
+
+/** Result of [extractedZipEntriesState]. */
+enum class ExtractedFilesState {
+    /** Every file entry of the archive is extracted to a regular file with the same bytes. */
+    MATCH,
+
+    /** The archive was read, and at least one extracted file is missing, is not a regular file, or has different bytes. */
+    MISMATCH,
+
+    /** The comparison threw, for example because the archive could not be opened or read. */
+    UNREADABLE,
+}
+
+/**
+ * Compares the file entries of the zip at [zipFilePath] with the files extracted from it under [destDir]:
+ * [ExtractedFilesState.MATCH] when each file entry was extracted to a regular file (not a symbolic link) with identical
+ * bytes, [ExtractedFilesState.MISMATCH] otherwise, and [ExtractedFilesState.UNREADABLE] (logged) when the comparison
+ * throws. A matching manifest hash does not imply the extracted files still match. Only zip entries are checked; writes nothing.
+ */
+fun extractedZipEntriesState(zipFilePath: Path, destDir: Path): ExtractedFilesState = try {
+    FileSystems.newFileSystem(URI("jar:${zipFilePath.toUri()}"), emptyMap<String, Any>()).use { zipfs ->
+        Files.walk(zipfs.getPath("/")).use { paths ->
+            val allMatch = paths
+                .filter { !it.isDirectory() }
+                .allMatch { zipEntry ->
+                    val destPath = resolveZipEntryUnderRoot(destDir, zipEntry.toString())
+                    Files.isRegularFile(destPath, LinkOption.NOFOLLOW_LINKS) && Files.mismatch(zipEntry, destPath) == -1L
+                }
+            if (allMatch) ExtractedFilesState.MATCH else ExtractedFilesState.MISMATCH
+        }
+    }
+} catch (e: Exception) {
+    logger.warn(e) { "Could not compare the files extracted from $zipFilePath under $destDir with its entries" }
+    ExtractedFilesState.UNREADABLE
 }

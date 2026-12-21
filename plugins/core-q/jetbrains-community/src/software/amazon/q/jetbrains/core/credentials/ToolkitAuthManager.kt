@@ -28,6 +28,7 @@ import software.amazon.q.jetbrains.core.AwsClientManager
 import software.amazon.q.jetbrains.core.credentials.pinning.FeatureWithPinnedConnection
 import software.amazon.q.jetbrains.core.credentials.profiles.ProfileCredentialsIdentifierSso
 import software.amazon.q.jetbrains.core.credentials.profiles.SsoSessionConstants.SSO_SESSION_SECTION_NAME
+import software.amazon.q.jetbrains.core.credentials.sono.IDENTITY_CENTER_ROLE_ACCESS_SCOPE
 import software.amazon.q.jetbrains.core.credentials.sso.bearer.BearerTokenAuthState
 import software.amazon.q.jetbrains.core.credentials.sso.bearer.BearerTokenProvider
 import software.amazon.q.jetbrains.core.credentials.sso.bearer.BearerTokenProviderListener
@@ -231,8 +232,9 @@ fun logoutFromSsoConnection(
 
 /**
  * [logoutFromSsoConnection] with the portal logout call and its executor passed in.
- * Submits [portalLogout] to [executor] when [portalLogout] is not null and the connection's token provider supports
- * logout and holds a token. When [portalLogout] is null, or the provider does not support logout or holds no token, logs
+ * Submits [portalLogout] to [executor] when [portalLogout] is not null, the connection's scopes include
+ * [IDENTITY_CENTER_ROLE_ACCESS_SCOPE], and the connection's token provider supports logout and holds a token. When
+ * [portalLogout] is null, the scopes do not include it, or the provider does not support logout or holds no token, logs
  * one INFO line that names which. Then deletes the connection and invokes [callback] regardless of the result of
  * [portalLogout].
  * A cancellation before or while [portalLogout] is submitted still deletes the connection and invokes [callback], then propagates.
@@ -261,6 +263,11 @@ fun logoutFromSsoConnectionWith(
 private fun submitPortalLogout(connection: AwsBearerTokenConnection, portalLogout: ((String, String) -> Unit)?, executor: Executor) {
     if (portalLogout == null) {
         getLogger<ToolkitAuthManager>().info { "Skipped SSO portal logout: not requested for this sign-out" }
+        return
+    }
+    // Skip portal Logout for a connection whose scopes do not include sso:account:access.
+    if (IDENTITY_CENTER_ROLE_ACCESS_SCOPE !in connection.scopes) {
+        getLogger<ToolkitAuthManager>().info { "Skipped SSO portal logout: the connection scopes do not include $IDENTITY_CENTER_ROLE_ACCESS_SCOPE" }
         return
     }
     try {
