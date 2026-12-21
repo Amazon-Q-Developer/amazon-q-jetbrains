@@ -17,6 +17,9 @@ import com.intellij.testFramework.LightVirtualFile
 import com.intellij.testFramework.replaceService
 import com.intellij.testFramework.runInEdtAndGet
 import com.intellij.testFramework.runInEdtAndWait
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import org.assertj.core.api.Assertions.assertThat
 import org.assertj.core.api.Assertions.assertThatCode
@@ -34,6 +37,7 @@ import software.amazon.q.jetbrains.utils.rules.CodeInsightTestFixtureRule
 import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.CodeWhispererCodeScanIssue
 import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.CodeWhispererCodeScanManager
 import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.CodeWhispererCodeScanTestBase
+import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.utils.IssueGroupingStrategy
 import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.utils.IssueSeverity
 import software.aws.toolkits.jetbrains.services.codewhisperer.credentials.CodeWhispererLoginType
 import software.aws.toolkits.jetbrains.services.codewhisperer.explorer.CodeWhispererExplorerActionManager
@@ -132,6 +136,18 @@ class CodeWhispererCodeScanDocumentListenerTest : CodeWhispererCodeScanTestBase(
     }
 
     @Test
+    fun `inserting a line at the start of the line after a single-line finding leaves the finding in place`() {
+        val (finding, document) = renderFinding(singleLine = true)
+        val belowFinding = document.getLineStartOffset(finding.endLine)
+        val event = edit(document) { insertString(belowFinding, "\n") }
+
+        listener.documentChanged(event)
+
+        assertThat(renderedFinding().startLine).isEqualTo(finding.startLine)
+        assertThat(renderedFinding().endLine).isEqualTo(finding.endLine)
+    }
+
+    @Test
     fun `deleting a line break above a finding moves the finding up`() {
         val (finding, document) = renderFinding()
         val firstLineBreak = document.getLineEndOffset(0)
@@ -141,6 +157,22 @@ class CodeWhispererCodeScanDocumentListenerTest : CodeWhispererCodeScanTestBase(
 
         assertThat(renderedFinding().startLine).isEqualTo(finding.startLine - 1)
         assertThat(renderedFinding().endLine).isEqualTo(finding.endLine - 1)
+    }
+
+    @Test
+    fun `inserting lines above a finding without a highlighter stores its new lines in the scan results`() {
+        useNewScanManager()
+        val (finding, document) = addFindingToScanResults()
+        val event = edit(document) { insertString(0, "\n\n") }
+
+        listener.documentChanged(event)
+
+        val movedNode = renderedNode()
+        // A grouping change rebuilds the results tree from the scan results.
+        runInEdtAndWait { scanManager.setGroupingStrategySelected(IssueGroupingStrategy.SEVERITY) }
+        assertThat(renderedNode()).isNotSameAs(movedNode)
+        assertThat(renderedFinding().startLine).isEqualTo(finding.startLine + 2)
+        assertThat(renderedFinding().endLine).isEqualTo(finding.endLine + 2)
     }
 
     @Test
@@ -223,13 +255,31 @@ class CodeWhispererCodeScanDocumentListenerTest : CodeWhispererCodeScanTestBase(
         verify(scanManagerSpy).createDebouncedRunCodeScan(eq(CodeWhispererConstants.CodeAnalysisScope.FILE), any(), any(), any())
     }
 
-    private fun renderFinding(): Pair<CodeWhispererCodeScanIssue, Document> {
+    private fun renderFinding(singleLine: Boolean = false): Pair<CodeWhispererCodeScanIssue, Document> {
         val file = projectRule.fixture.addFileToProject("reviewed.txt", reviewedText()).virtualFile
+        val issue = createCodeScanIssue(project, file)
         // Grouped by severity (the default), the results tree keeps only findings whose severity is a filter name.
-        val finding = createCodeScanIssue(project, file).copy(severity = IssueSeverity.HIGH.displayName)
+        val finding = issue.copy(severity = IssueSeverity.HIGH.displayName, endLine = if (singleLine) issue.startLine else issue.endLine)
         runBlocking { scanManager.testRenderResponseOnUIThread(listOf(finding), listOf(file)) }
         assertThat(renderedFinding().findingId).isEqualTo(finding.findingId)
         return finding to documentOf(file)
+    }
+
+    // Adds a finding with no code snippet to the scan results, as chat does, and renders the results tree from them.
+    private fun addFindingToScanResults(): Pair<CodeWhispererCodeScanIssue, Document> {
+        val file = projectRule.fixture.addFileToProject("reviewed.txt", reviewedText()).virtualFile
+        val finding = createCodeScanIssue(project, file).copy(severity = IssueSeverity.HIGH.displayName, codeSnippet = emptyList())
+        runBlocking { scanManager.addOnDemandIssues(listOf(finding), listOf(file), CodeWhispererConstants.CodeAnalysisScope.AGENTIC).join() }
+        assertThat(renderedFinding().findingId).isEqualTo(finding.findingId)
+        return finding to documentOf(file)
+    }
+
+    // Makes a new manager the project's scan manager for this test, so that its scan results start empty.
+    private fun useNewScanManager() {
+        val scope = CoroutineScope(SupervisorJob())
+        Disposer.register(disposableRule.disposable) { scope.cancel() }
+        scanManager = CodeWhispererCodeScanManager(project, scope).also { Disposer.register(disposableRule.disposable, it) }
+        project.replaceService(CodeWhispererCodeScanManager::class.java, scanManager, disposableRule.disposable)
     }
 
     // Reads the results tree on the EDT. Only the listener call has to run on the thread without read access.

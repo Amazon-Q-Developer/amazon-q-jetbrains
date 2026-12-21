@@ -805,7 +805,8 @@ class CodeWhispererCodeScanManager(val project: Project, private val defaultScop
         val file = FileDocumentManager.getInstance().getFile(document) ?: return
         scanNodesOf(file).forEach { node ->
             val issue = node.userObject as CodeWhispererCodeScanIssue
-            if (document.getLineNumber(editedTextRange.startOffset) <= issue.startLine) {
+            // Document lines are 0-based, and a finding's lines are 1-based.
+            if (document.getLineNumber(editedTextRange.startOffset) <= issue.startLine - 1) {
                 val newIssue = issue.copy()
                 newIssue.startLine = issue.startLine + lineOffset
                 newIssue.endLine = issue.endLine + lineOffset
@@ -813,7 +814,7 @@ class CodeWhispererCodeScanManager(val project: Project, private val defaultScop
                 synchronized(node) {
                     node.userObject = newIssue
                 }
-                updateIssue(issue)
+                updateIssue(newIssue)
             }
         }
     }

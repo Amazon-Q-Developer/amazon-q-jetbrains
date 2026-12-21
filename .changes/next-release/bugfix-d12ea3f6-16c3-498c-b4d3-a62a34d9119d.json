@@ -1,0 +1,4 @@
+{
+  "type" : "bugfix",
+  "description" : "Amazon Q: fixed code review findings that could show the wrong line numbers after lines were added or removed in the file"
+}
