@@ -31,7 +31,9 @@ import java.awt.Component
 import java.awt.Container
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
+import javax.swing.JComponent
 import javax.swing.JLabel
+import javax.swing.RepaintManager
 import javax.swing.tree.DefaultMutableTreeNode
 import javax.swing.tree.DefaultTreeModel
 import javax.swing.tree.TreeModel
@@ -134,6 +136,7 @@ class CodeWhispererCodeScanManagerResultsViewTest : CodeWhispererCodeScanTestBas
         runOnEdtInAnyModality {}
         assertThat((node.userObject as CodeWhispererCodeScanIssue).isInvalid).isTrue()
         assertThat(manager.isResultsViewBuilt()).isFalse()
+        assertThat(manager.getResultsView()).isNull()
     }
 
     @Test
@@ -171,6 +174,32 @@ class CodeWhispererCodeScanManagerResultsViewTest : CodeWhispererCodeScanTestBas
         runInEdtAndWait { manager.invalidateScanNodes(listOf(node)) }
 
         assertThat((node.userObject as CodeWhispererCodeScanIssue).isInvalid).isTrue()
+    }
+
+    @Test
+    fun `invalidating a finding on the EDT repaints the results tree when the tree model is not a DefaultTreeModel`() {
+        val manager = managerWithResultsView()
+        val node = DefaultMutableTreeNode(finding())
+        val model: TreeModel = object : TreeModel by DefaultTreeModel(DefaultMutableTreeNode().apply { add(node) }) {}
+        val tree = runInEdtAndGet { manager.getScanTree().also { it.model = model } }
+        val repaintRequests = CopyOnWriteArrayList<JComponent>()
+
+        runInEdtAndWait {
+            val previous = RepaintManager.currentManager(tree)
+            // Records the components that ask to be repainted.
+            RepaintManager.setCurrentManager(object : RepaintManager() {
+                override fun addDirtyRegion(c: JComponent?, x: Int, y: Int, w: Int, h: Int) {
+                    c?.let { repaintRequests.add(it) }
+                }
+            })
+            try {
+                manager.invalidateScanNodes(listOf(node))
+            } finally {
+                RepaintManager.setCurrentManager(previous)
+            }
+        }
+
+        assertThat(repaintRequests).contains(tree)
     }
 
     @Test
@@ -248,7 +277,7 @@ class CodeWhispererCodeScanManagerResultsViewTest : CodeWhispererCodeScanTestBas
         val (removed, kept) = findings
         val removedHighlighter = checkNotNull(removed.rangeHighlighter)
 
-        // The Ignore button, and the Apply fix button when auto scan is on, call this on the EDT.
+        // The Ignore button, and the Fix button of the editor's hover popup when auto scan is on, call this on the EDT.
         runInEdtAndWait {
             manager.removeIssueByFindingId(removed, removed.findingId)
             assertThat(removedHighlighter.isValid).isFalse()
@@ -301,7 +330,7 @@ class CodeWhispererCodeScanManagerResultsViewTest : CodeWhispererCodeScanTestBas
             component is Container -> component.components.flatMap { texts(it) }
             else -> emptyList()
         }
-        texts(manager.getResultsView())
+        texts(checkNotNull(manager.getResultsView()) { "The results view is not built" })
     }
 
     private fun newScanManager(scanProject: Project = project): CodeWhispererCodeScanManager {
@@ -334,12 +363,5 @@ class CodeWhispererCodeScanManagerResultsViewTest : CodeWhispererCodeScanTestBas
         (manager.getScanTree().model.root as DefaultMutableTreeNode).depthFirstEnumeration().toList()
             .map { it as DefaultMutableTreeNode }
             .filter { it.userObject is CodeWhispererCodeScanIssue }
-    }
-
-    // The findings point at lines 10-15 (createCodeScanIssue()) and 17-18, so the file needs at least 18 lines.
-    private fun reviewedText() = (1..LINE_COUNT).joinToString("\n") { "val value$it = performOperation($it)" }
-
-    private companion object {
-        const val LINE_COUNT = 20
     }
 }

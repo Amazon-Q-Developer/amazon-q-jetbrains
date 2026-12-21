@@ -719,7 +719,7 @@ class CodeWhispererCodeScanManager(val project: Project, private val defaultScop
     fun getScanNodesInRange(file: VirtualFile, startOffset: Int): List<DefaultMutableTreeNode> =
         getOverlappingScanNodes(file, TextRange.create(startOffset, startOffset + 1))
 
-    fun getOverlappingScanNodes(file: VirtualFile, range: TextRange): List<DefaultMutableTreeNode> = synchronized(scanNodesLookup) {
+    private fun getOverlappingScanNodes(file: VirtualFile, range: TextRange): List<DefaultMutableTreeNode> = synchronized(scanNodesLookup) {
         scanNodesLookup[file]?.mapNotNull { node ->
             val issue = node.userObject as CodeWhispererCodeScanIssue
             if (issue.textRange?.overlaps(range) == true && !issue.isInvalid) node else null
@@ -727,9 +727,9 @@ class CodeWhispererCodeScanManager(val project: Project, private val defaultScop
     }
 
     /**
-     * Returns true if the scan node lookup holds nodes for [file]. removeIssueByFindingId (used by Ignore, and by Apply
-     * fix when auto scan is on) takes a node out of the results tree but leaves it in this lookup until the lookup is
-     * rebuilt, or until reset() clears it when the results tab is removed.
+     * Returns true if the scan node lookup holds nodes for [file]. removeIssueByFindingId (used by Ignore, and by the Fix
+     * button of the editor's hover popup when auto scan is on) takes a node out of the results tree but leaves it in
+     * this lookup until the lookup is rebuilt, or until reset() clears it when the results tab is removed.
      */
     internal fun hasScanNodes(file: VirtualFile): Boolean = synchronized(scanNodesLookup) { !scanNodesLookup[file].isNullOrEmpty() }
 
@@ -753,6 +753,13 @@ class CodeWhispererCodeScanManager(val project: Project, private val defaultScop
         }
         removeHighlightersOnEdt(highlighters)
         redrawNodes(nodes)
+    }
+
+    /**
+     * Passes the scan nodes of [file] whose finding is valid and overlaps [range] to [invalidateScanNodes].
+     */
+    internal fun invalidateFindingsOverlapping(file: VirtualFile, range: TextRange) {
+        invalidateScanNodes(getOverlappingScanNodes(file, range))
     }
 
     // The results tree's cell renderer reads a node's finding under the same lock.
@@ -781,7 +788,7 @@ class CodeWhispererCodeScanManager(val project: Project, private val defaultScop
     /**
      * Updates the scan nodes in a [file] with the new text range.
      */
-    fun updateScanNodes(file: VirtualFile) {
+    internal fun updateScanNodes(file: VirtualFile) {
         val movedNodes = mutableListOf<DefaultMutableTreeNode>()
         scanNodesOf(file).forEach { node ->
             val issue = node.userObject as CodeWhispererCodeScanIssue
@@ -801,7 +808,7 @@ class CodeWhispererCodeScanManager(val project: Project, private val defaultScop
     /**
      * Updates the scan nodes of [document]'s file. Takes the document, as a file's document lookup needs read access.
      */
-    fun updateScanNodesForOffSet(document: Document, lineOffset: Int, editedTextRange: TextRange) {
+    internal fun updateScanNodesForOffSet(document: Document, lineOffset: Int, editedTextRange: TextRange) {
         val file = FileDocumentManager.getInstance().getFile(document) ?: return
         scanNodesOf(file).forEach { node ->
             val issue = node.userObject as CodeWhispererCodeScanIssue
@@ -811,9 +818,7 @@ class CodeWhispererCodeScanManager(val project: Project, private val defaultScop
                 newIssue.startLine = issue.startLine + lineOffset
                 newIssue.endLine = issue.endLine + lineOffset
                 newIssue.suggestedFixes = issue.suggestedFixes.map { fix -> offsetSuggestedFix(fix, lineOffset) }.toMutableList()
-                synchronized(node) {
-                    node.userObject = newIssue
-                }
+                setFinding(node, newIssue)
                 updateIssue(newIssue)
             }
         }
@@ -841,7 +846,8 @@ class CodeWhispererCodeScanManager(val project: Project, private val defaultScop
     private fun Content.isCodeScanView() = component == codeScanResultsPanel
 
     /**
-     * On the EDT, clears the results tree and the file and scan node lookups, and disposes the scan nodes' highlighters.
+     * On the EDT, clears the results tree and the file and scan node lookups, and removes the scan nodes' highlighters
+     * through [removeHighlightersOnEdt].
      */
     @VisibleForTesting
     internal fun reset() = runInEdt {
@@ -859,10 +865,7 @@ class CodeWhispererCodeScanManager(val project: Project, private val defaultScop
         val scanNodes = synchronized(scanNodesLookup) {
             scanNodesLookup.values.flatten().also { scanNodesLookup.clear() }
         }
-        scanNodes.forEach { node ->
-            val issue = node.userObject as CodeWhispererCodeScanIssue
-            issue.rangeHighlighter?.dispose()
-        }
+        removeHighlightersOnEdt(scanNodes.mapNotNull { (it.userObject as CodeWhispererCodeScanIssue).rangeHighlighter })
     }
 
     fun setEditorListeners() {
@@ -1120,7 +1123,7 @@ class CodeWhispererCodeScanManager(val project: Project, private val defaultScop
     internal fun isResultsViewBuilt(): Boolean = codeScanResultsPanelLazy.isInitialized()
 
     @TestOnly
-    internal fun getResultsView(): JComponent = codeScanResultsPanel
+    internal fun getResultsView(): JComponent? = codeScanResultsPanelLazy.takeIf { it.isInitialized() }?.value
 
     fun isInsideWorkTree(): Boolean {
         val projectDir = project.guessProjectDir() ?: run {

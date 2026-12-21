@@ -158,13 +158,16 @@ internal class CodeWhispererCodeScanResultsView(private val project: Project) : 
     fun getCodeScanTree() = codeScanTree
 
     /**
-     * Redraws [nodes] if the tree's model is a DefaultTreeModel. With another model, logs a warning and redraws nothing.
+     * Redraws [nodes] if the tree's model is a DefaultTreeModel. With another model, logs a warning and repaints the tree.
      */
     @RequiresEdt
     fun redrawTreeNodes(nodes: List<DefaultMutableTreeNode>) {
         val model = codeScanTree.model as? DefaultTreeModel
         if (model == null) {
-            LOG.warn { "Did not redraw code review findings: the results tree model is ${codeScanTree.model?.javaClass?.name} (node count ${nodes.size})" }
+            LOG.warn {
+                "Repainting the code review results tree: its model ${codeScanTree.model?.javaClass?.name} is not a DefaultTreeModel (${nodes.size} nodes)"
+            }
+            codeScanTree.repaint()
             return
         }
         nodes.forEach { model.nodeChanged(it) }

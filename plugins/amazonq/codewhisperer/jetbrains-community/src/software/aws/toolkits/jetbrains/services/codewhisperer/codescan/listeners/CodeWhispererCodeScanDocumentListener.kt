@@ -21,7 +21,7 @@ internal class CodeWhispererCodeScanDocumentListener(val project: Project) : Doc
     override fun documentChanged(event: DocumentEvent) {
         val file = FileDocumentManager.getInstance().getFile(event.document) ?: return
         val scanManager = CodeWhispererCodeScanManager.getInstance(project)
-        // A document with no scan nodes, such as the terminal's output, has no findings to update.
+        // A document with no scan nodes, such as the terminal's output, skips the finding updates.
         if (scanManager.hasScanNodes(file)) {
             updateFindings(scanManager, file, event)
         }
@@ -49,7 +49,7 @@ internal class CodeWhispererCodeScanDocumentListener(val project: Project) : Doc
 
         val editedTextRange = TextRange(event.offset, event.offset + event.oldLength)
         scanManager.updateScanNodesForOffSet(event.document, lineOffset, editedTextRange)
-        scanManager.invalidateScanNodes(scanManager.getOverlappingScanNodes(file, editedTextRange))
+        scanManager.invalidateFindingsOverlapping(file, editedTextRange)
         scanManager.updateScanNodes(file)
     }
 }

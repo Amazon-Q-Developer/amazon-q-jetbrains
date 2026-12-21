@@ -455,6 +455,9 @@ open class CodeWhispererCodeScanTestBase(projectRule: CodeInsightTestFixtureRule
             scanJobId = "scanJobId"
         )
 
+    // The findings in the tests that use this text end at line 18 or earlier.
+    protected fun reviewedText() = (1..REVIEWED_TEXT_LINE_COUNT).joinToString("\n") { "val value$it = performOperation($it)" }
+
     // Runs [action] on the test thread while a task holds the EDT for at most EDT_HOLD_SECONDS. If [action] returns in
     // that time, nothing it sends to the EDT runs before it returns. An [action] that waits on the EDT returns after
     // the hold ends, so an assertion that nothing has run on the EDT yet fails instead of the test hanging.
@@ -473,9 +476,9 @@ open class CodeWhispererCodeScanTestBase(projectRule: CodeInsightTestFixtureRule
         }
     }
 
-    // Runs [action] on the EDT in any modality and waits for it. Every task sent before this call through
-    // Application.invokeLater without an expiry condition (as runInEdt sends them) has run by then, except one that an
-    // open modal dialog holds back because it was sent without ModalityState.any().
+    // Runs [action] on the EDT in any modality and waits for it. When it is called off the EDT, every task sent before
+    // this call through Application.invokeLater without an expiry condition (as runInEdt sends them) has run by then,
+    // except one that an open modal dialog holds back because it was sent without ModalityState.any().
     protected fun runOnEdtInAnyModality(action: () -> Unit) = ApplicationManager.getApplication().invokeAndWait({ action() }, ModalityState.any())
 
     // Gives [finding] a range highlighter in [document]. In the IDE, a finding shown in an editor has one, and it moves
@@ -496,6 +499,7 @@ open class CodeWhispererCodeScanTestBase(projectRule: CodeInsightTestFixtureRule
 
     companion object {
         private const val EDT_HOLD_SECONDS = 10L
+        private const val REVIEWED_TEXT_LINE_COUNT = 20
         const val UPLOAD_ID = "uploadId"
         const val JOB_ID = "jobId"
         const val KMS_KEY_ARN = "kmsKeyArn"

@@ -86,7 +86,7 @@ class CodeWhispererCodeScanDocumentListenerTest : CodeWhispererCodeScanTestBase(
         // getScanTree() builds the results view if it does not exist yet, so the listener must not call it.
         verify(scanManagerSpy, never()).getScanTree()
         verify(scanManagerSpy, never()).updateScanNodesForOffSet(any(), any(), any())
-        verify(scanManagerSpy, never()).getOverlappingScanNodes(any(), any())
+        verify(scanManagerSpy, never()).invalidateFindingsOverlapping(any(), any())
         verify(scanManagerSpy, never()).updateScanNodes(any())
     }
 
@@ -312,12 +312,5 @@ class CodeWhispererCodeScanDocumentListenerTest : CodeWhispererCodeScanTestBase(
             Disposer.dispose(captureScope)
         }
         return checkNotNull(event) { "The edit sent no document event" }
-    }
-
-    // createCodeScanIssue() points at lines 10-15, so the file needs at least that many lines.
-    private fun reviewedText() = (1..LINE_COUNT).joinToString("\n") { "val value$it = performOperation($it)" }
-
-    private companion object {
-        const val LINE_COUNT = 20
     }
 }
