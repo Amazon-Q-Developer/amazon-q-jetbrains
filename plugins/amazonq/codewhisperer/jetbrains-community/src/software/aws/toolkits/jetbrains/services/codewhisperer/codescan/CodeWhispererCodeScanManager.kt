@@ -758,10 +758,14 @@ class CodeWhispererCodeScanManager(val project: Project, private val defaultScop
     }
 
     /**
-     * Passes the scan nodes of [file] whose finding is valid and overlaps [range] to [invalidateScanNodes].
+     * Passes the scan nodes of [file] whose finding is valid and overlaps [range] to [invalidateScanNodes], and returns
+     * each of those nodes with the finding that it held before.
      */
-    internal fun invalidateFindingsOverlapping(file: VirtualFile, range: TextRange) {
-        invalidateScanNodes(getOverlappingScanNodes(file, range))
+    internal fun invalidateFindingsOverlapping(file: VirtualFile, range: TextRange): Map<DefaultMutableTreeNode, CodeWhispererCodeScanIssue> {
+        val nodes = getOverlappingScanNodes(file, range)
+        val findingsBefore = nodes.associateWith { node -> node.userObject as CodeWhispererCodeScanIssue }
+        invalidateScanNodes(nodes)
+        return findingsBefore
     }
 
     // The results tree's cell renderer reads a node's finding under the same lock.
@@ -808,26 +812,42 @@ class CodeWhispererCodeScanManager(val project: Project, private val defaultScop
     }
 
     /**
-     * Updates the scan nodes of [document]'s file. Takes the document, as a file's document lookup needs read access.
+     * Moves the findings of [document]'s file with an edit that replaced [editedTextRange], in offsets before the edit,
+     * with [newLength] characters. A finding without a text range moves by [lineOffset] lines when the edit starts on an
+     * earlier line, or on its first line at or before its start column. A node in [findingsBeforeInvalidation] moves from
+     * the text range of the finding that it held before it was marked invalid for this edit: the invalid copy computed
+     * its text range on the edited text. Takes the document, as a file's document lookup needs read access.
      */
-    internal fun updateScanNodesForOffSet(document: Document, lineOffset: Int, editedTextRange: TextRange) {
+    internal fun updateScanNodesForOffSet(
+        document: Document,
+        lineOffset: Int,
+        editedTextRange: TextRange,
+        newLength: Int,
+        findingsBeforeInvalidation: Map<DefaultMutableTreeNode, CodeWhispererCodeScanIssue>,
+    ) {
         val file = FileDocumentManager.getInstance().getFile(document) ?: return
         val editStartLine = document.getLineNumber(editedTextRange.startOffset)
         val editStartColumn = editedTextRange.startOffset - document.getLineStartOffset(editStartLine)
         val movedNodes = mutableListOf<DefaultMutableTreeNode>()
         scanNodesOf(file).forEach { node ->
             val issue = node.userObject as CodeWhispererCodeScanIssue
-            // Document lines and columns are 0-based, and a finding's are 1-based.
-            if (editStartLine < issue.startLine - 1 || (editStartLine == issue.startLine - 1 && editStartColumn <= issue.startCol - 1)) {
-                val newIssue = issue.copy(
-                    startLine = issue.startLine + lineOffset,
-                    endLine = issue.endLine + lineOffset,
-                    suggestedFixes = issue.suggestedFixes.map { fix -> offsetSuggestedFix(fix, lineOffset) }.toMutableList()
-                )
-                setFinding(node, newIssue)
-                if (!newIssue.isInvalid) updateIssue(newIssue)
-                if (lineOffset != 0) movedNodes.add(node)
+            val oldRange = (findingsBeforeInvalidation[node] ?: issue).textRange
+            val newIssue = when {
+                oldRange != null -> {
+                    val newRange = rangeAfterEdit(oldRange, editedTextRange, newLength)
+                    if (newRange == null || newRange.endOffset > document.textLength) return@forEach
+                    issue.copyRange(newRange)
+                }
+                // Document lines and columns are 0-based, and a finding's are 1-based.
+                editStartLine < issue.startLine - 1 || (editStartLine == issue.startLine - 1 && editStartColumn <= issue.startCol - 1) ->
+                    issue.copy(startLine = issue.startLine + lineOffset, endLine = issue.endLine + lineOffset)
+                else -> return@forEach
             }
+            newIssue.suggestedFixes = issue.suggestedFixes.map { fix -> offsetSuggestedFix(fix, newIssue.startLine - issue.startLine) }.toMutableList()
+            setFinding(node, newIssue)
+            if (!newIssue.isInvalid) updateIssue(newIssue)
+            // The node shows the finding's lines and columns.
+            if (newIssue.displayTextRange() != issue.displayTextRange()) movedNodes.add(node)
         }
         redrawNodes(movedNodes)
     }
@@ -1230,6 +1250,24 @@ data class CodeWhispererCodeScanIssue(
         val endOffset = document.getLineStartOffset(endLine - 1) + endCol - 1
         if (startOffset < 0 || endOffset > document.textLength || startOffset > endOffset) return null
         return TextRange.create(startOffset, endOffset)
+    }
+}
+
+/**
+ * Returns where [range] is after an edit that replaced [editedRange], in offsets before the edit, with [newLength]
+ * characters. An edit that ends at or before the start of [range] moves it by the change in length. An edit that starts
+ * before the start of [range] and ends after it leaves what remains of [range] directly after the new text. Returns null
+ * for any other edit, which starts at or after the start of [range] and ends after it.
+ */
+private fun rangeAfterEdit(range: TextRange, editedRange: TextRange, newLength: Int): TextRange? {
+    val lengthChange = newLength - editedRange.length
+    return when {
+        editedRange.endOffset <= range.startOffset -> range.shiftRight(lengthChange)
+        editedRange.startOffset < range.startOffset -> {
+            val start = editedRange.startOffset + newLength
+            TextRange(start, maxOf(start, range.endOffset + lengthChange))
+        }
+        else -> null
     }
 }
 

@@ -41,16 +41,12 @@ internal class CodeWhispererCodeScanDocumentListener(val project: Project) : Doc
         val deletedLineCount = event.oldFragment.toString().count { it == '\n' }
         val insertedLineCount = event.newFragment.toString().count { it == '\n' }
 
-        val lineOffset = when {
-            deletedLineCount == 0 && insertedLineCount != 0 -> insertedLineCount
-            deletedLineCount != 0 && insertedLineCount == 0 -> -deletedLineCount
-            else -> 0
-        }
+        val lineOffset = insertedLineCount - deletedLineCount
 
         val editedTextRange = TextRange(event.offset, event.offset + event.oldLength)
         // The overlap check compares the findings' positions before the edit, so it runs before findings move.
-        scanManager.invalidateFindingsOverlapping(file, editedTextRange)
-        scanManager.updateScanNodesForOffSet(event.document, lineOffset, editedTextRange)
+        val findingsBeforeInvalidation = scanManager.invalidateFindingsOverlapping(file, editedTextRange)
+        scanManager.updateScanNodesForOffSet(event.document, lineOffset, editedTextRange, event.newLength, findingsBeforeInvalidation)
         scanManager.updateScanNodes(file)
     }
 }

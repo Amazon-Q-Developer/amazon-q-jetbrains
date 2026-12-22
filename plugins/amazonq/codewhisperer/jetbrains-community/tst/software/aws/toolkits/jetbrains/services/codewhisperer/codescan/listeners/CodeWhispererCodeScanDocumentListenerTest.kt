@@ -88,7 +88,7 @@ class CodeWhispererCodeScanDocumentListenerTest : CodeWhispererCodeScanTestBase(
 
         // getScanTree() builds the results view if it does not exist yet, so the listener must not call it.
         verify(scanManagerSpy, never()).getScanTree()
-        verify(scanManagerSpy, never()).updateScanNodesForOffSet(any(), any(), any())
+        verify(scanManagerSpy, never()).updateScanNodesForOffSet(any(), any(), any(), any(), any())
         verify(scanManagerSpy, never()).invalidateFindingsOverlapping(any(), any())
         verify(scanManagerSpy, never()).updateScanNodes(any())
     }
@@ -164,7 +164,7 @@ class CodeWhispererCodeScanDocumentListenerTest : CodeWhispererCodeScanTestBase(
     }
 
     @Test
-    fun `a line break inserted on a finding's first line before its start column moves the finding down by one line`() {
+    fun `a line break inserted on a finding's first line before its start column moves the finding down to the column of its code`() {
         val (finding, document) = renderFinding()
         assertThat(finding.startCol).isGreaterThan(1)
         val beforeStartColumn = document.getLineStartOffset(finding.startLine - 1) + finding.startCol - 2
@@ -174,6 +174,9 @@ class CodeWhispererCodeScanDocumentListenerTest : CodeWhispererCodeScanTestBase(
 
         assertThat(renderedFinding().startLine).isEqualTo(finding.startLine + 1)
         assertThat(renderedFinding().endLine).isEqualTo(finding.endLine + 1)
+        // The line break is one column before the finding's start, so its code starts at column 2 of the new line.
+        assertThat(renderedFinding().startCol).isEqualTo(2)
+        assertThat(renderedFinding().codeText).isEqualTo(finding.codeText)
     }
 
     @Test
@@ -341,18 +344,21 @@ class CodeWhispererCodeScanDocumentListenerTest : CodeWhispererCodeScanTestBase(
     }
 
     @Test
-    fun `a line break before a highlighted finding's start column moves the finding to its highlighted range`() {
+    fun `a highlighted finding that missed an edit moves to its highlighted range at the next edit`() {
         val (finding, document) = renderFinding()
         assertThat(finding.startCol).isGreaterThan(1)
         val highlighter = highlight(finding, document)
         project.replaceService(CodeWhispererCodeScanManager::class.java, scanManagerSpy, disposableRule.disposable)
         val beforeStartColumn = document.getLineStartOffset(finding.startLine - 1) + finding.startCol - 2
-        val event = edit(document) { insertString(beforeStartColumn, "\n") }
+        // The listener does not get the event of this edit, so only the highlighter moves with the finding's code.
+        edit(document) { insertString(beforeStartColumn, "\n") }
+        val event = edit(document) { insertString(0, "\n") }
 
         listener.documentChanged(event)
 
         val highlightedStartLine = document.getLineNumber(highlighter.startOffset)
-        assertThat(renderedFinding().startLine).isEqualTo(finding.startLine + 1)
+        assertThat(renderedFinding().textRange).isEqualTo(TextRange(highlighter.startOffset, highlighter.endOffset))
+        assertThat(renderedFinding().startLine).isEqualTo(finding.startLine + 2)
         assertThat(renderedFinding().startCol).isEqualTo(highlighter.startOffset - document.getLineStartOffset(highlightedStartLine) + 1)
         verify(scanManagerSpy, never()).getScanTree()
     }
@@ -398,11 +404,186 @@ class CodeWhispererCodeScanDocumentListenerTest : CodeWhispererCodeScanTestBase(
         verify(scanManagerSpy).createDebouncedRunCodeScan(eq(CodeWhispererConstants.CodeAnalysisScope.FILE), any(), any(), any())
     }
 
-    private fun renderFinding(singleLine: Boolean = false): Pair<CodeWhispererCodeScanIssue, Document> {
+    @Test
+    fun `an edit above a finding that replaces two line breaks with one moves the finding, its code and its suggested fix up by one line`() {
+        // The test base declares a SuggestedFix class of its own, so this one is named in full.
+        val fix = software.aws.toolkits.jetbrains.services.codewhisperer.codescan.SuggestedFix(description = "fix", code = "@@ -10,6 +10,6 @@\n-a\n+b")
+        val (finding, document) = renderFinding { copy(suggestedFixes = listOf(fix)) }
+        val replaced = TextRange(document.getLineStartOffset(0) + 4, document.getLineStartOffset(2) + 3)
+        val replacement = "X\nY"
+        val event = edit(document) { replaceString(replaced.startOffset, replaced.endOffset, replacement) }
+        assertThat(lineBreaksRemovedAndAdded(event)).isEqualTo(2 to 1)
+
+        listener.documentChanged(event)
+
+        assertThat(renderedFinding().startLine).isEqualTo(finding.startLine - 1)
+        assertThat(renderedFinding().endLine).isEqualTo(finding.endLine - 1)
+        assertThat(renderedFinding().textRange).isEqualTo(checkNotNull(finding.textRange).shiftRight(replacement.length - replaced.length))
+        assertThat(renderedFinding().codeText).isEqualTo(finding.codeText)
+        assertThat(renderedFinding().suggestedFixes.single().code).isEqualTo("@@ -9,6 +9,6 @@\n-a\n+b")
+    }
+
+    @Test
+    fun `an edit above a finding that replaces one line break with three moves the finding and its code down by two lines`() {
+        val (finding, document) = renderFinding()
+        val replaced = TextRange(document.getLineStartOffset(0) + 4, document.getLineStartOffset(1) + 3)
+        val replacement = "X\nY\nZ\nW"
+        val event = edit(document) { replaceString(replaced.startOffset, replaced.endOffset, replacement) }
+        assertThat(lineBreaksRemovedAndAdded(event)).isEqualTo(1 to 3)
+
+        listener.documentChanged(event)
+
+        assertThat(renderedFinding().startLine).isEqualTo(finding.startLine + 2)
+        assertThat(renderedFinding().endLine).isEqualTo(finding.endLine + 2)
+        assertThat(renderedFinding().textRange).isEqualTo(checkNotNull(finding.textRange).shiftRight(replacement.length - replaced.length))
+        assertThat(renderedFinding().codeText).isEqualTo(finding.codeText)
+    }
+
+    @Test
+    fun `joining a finding's first line to the line above moves the finding after the text of that line`() {
+        val (finding, document) = renderFinding { copy(startCol = 1) }
+        val lineAbove = finding.startLine - 2
+        val lineAboveLength = document.getLineEndOffset(lineAbove) - document.getLineStartOffset(lineAbove)
+        val firstLineStart = document.getLineStartOffset(finding.startLine - 1)
+        // Backspace at column 1 of the finding's first line deletes the line break before that line.
+        val event = edit(document) { deleteString(firstLineStart - 1, firstLineStart) }
+
+        listener.documentChanged(event)
+
+        assertThat(renderedFinding().isInvalid).isFalse()
+        assertThat(renderedFinding().startLine).isEqualTo(finding.startLine - 1)
+        assertThat(renderedFinding().startCol).isEqualTo(lineAboveLength + finding.startCol)
+        assertThat(renderedFinding().textRange).isEqualTo(checkNotNull(finding.textRange).shiftLeft(1))
+        assertThat(renderedFinding().codeText).isEqualTo(finding.codeText)
+    }
+
+    @Test
+    fun `typing on a single-line finding's line before its start column moves its columns with its code`() {
+        val (finding, document) = renderFinding(singleLine = true)
+        val beforeStartColumn = document.getLineStartOffset(finding.startLine - 1) + finding.startCol - 3
+        val event = edit(document) { insertString(beforeStartColumn, "xy") }
+
+        listener.documentChanged(event)
+
+        assertThat(renderedFinding().startLine).isEqualTo(finding.startLine)
+        assertThat(renderedFinding().startCol).isEqualTo(finding.startCol + 2)
+        assertThat(renderedFinding().endCol).isEqualTo(finding.endCol + 2)
+        assertThat(renderedFinding().codeText).isEqualTo(finding.codeText)
+    }
+
+    @Test
+    fun `a deletion from above a finding into it marks the finding invalid and starts it on the line where the deletion starts`() {
+        val (finding, document) = renderFinding()
+        assertThat(finding.startLine to finding.endLine).isEqualTo(10 to 15)
+        // From the start of line 2 to two characters into line 12: it deletes line breaks before and after the finding's start.
+        val event = edit(document) { deleteString(document.getLineStartOffset(1), document.getLineStartOffset(11) + 2) }
+
+        listener.documentChanged(event)
+
+        assertThat(renderedFinding().isInvalid).isTrue()
+        assertThat(renderedFinding().startLine).isEqualTo(2)
+        // The rest of line 12 is now on line 2, so the end of the finding's code, on line 15, is now on line 5.
+        assertThat(renderedFinding().endLine).isEqualTo(5)
+    }
+
+    @Test
+    fun `deleting lines that hold a whole finding marks the finding invalid and leaves it empty on the line where the deletion starts`() {
+        val (finding, document) = renderFinding()
+        val deletionStartLine = finding.startLine - 2
+        val event = edit(document) { deleteString(document.getLineStartOffset(deletionStartLine), document.getLineStartOffset(finding.endLine)) }
+
+        listener.documentChanged(event)
+
+        assertThat(renderedFinding().isInvalid).isTrue()
+        assertThat(renderedFinding().startLine).isEqualTo(deletionStartLine + 1)
+        assertThat(renderedFinding().endLine).isEqualTo(deletionStartLine + 1)
+        assertThat(renderedFinding().textRange?.isEmpty).isTrue()
+    }
+
+    @Test
+    fun `a deletion that starts at a finding's start offset marks the finding invalid and keeps its lines`() {
+        val (finding, document) = renderFinding()
+        val deletionEnd = document.getLineStartOffset(finding.startLine + 1) + 2
+        val event = edit(document) { deleteString(checkNotNull(finding.textRange).startOffset, deletionEnd) }
+
+        listener.documentChanged(event)
+
+        assertThat(renderedFinding().isInvalid).isTrue()
+        assertThat(renderedFinding().startLine).isEqualTo(finding.startLine)
+        assertThat(renderedFinding().endLine).isEqualTo(finding.endLine)
+    }
+
+    @Test
+    fun `an edit above a finding without a text range that replaces two line breaks with one moves its lines up by one`() {
+        val (finding, document) = renderFinding { copy(endLine = reviewedText().lines().size + 5) }
+        assertThat(finding.textRange).isNull()
+        val event = edit(document) { replaceString(document.getLineStartOffset(0) + 4, document.getLineStartOffset(2) + 3, "X\nY") }
+        assertThat(lineBreaksRemovedAndAdded(event)).isEqualTo(2 to 1)
+
+        listener.documentChanged(event)
+
+        assertThat(renderedFinding().startLine).isEqualTo(finding.startLine - 1)
+        assertThat(renderedFinding().endLine).isEqualTo(finding.endLine - 1)
+    }
+
+    @Test
+    fun `a line break inserted at the start column of a finding without a text range moves its lines down by one`() {
+        val (finding, document) = renderFinding { copy(endLine = reviewedText().lines().size + 5) }
+        assertThat(finding.textRange).isNull()
+        val atStartColumn = document.getLineStartOffset(finding.startLine - 1) + finding.startCol - 1
+        val event = edit(document) { insertString(atStartColumn, "\n") }
+
+        listener.documentChanged(event)
+
+        assertThat(renderedFinding().startLine).isEqualTo(finding.startLine + 1)
+        assertThat(renderedFinding().endLine).isEqualTo(finding.endLine + 1)
+    }
+
+    @Test
+    fun `an edit redraws a finding's node only when the finding's lines or columns change`() {
+        val (finding, document) = renderFinding()
+        val node = renderedNode()
+        val redrawn = CopyOnWriteArrayList<TreeNode?>()
+        val model = object : DefaultTreeModel(runInEdtAndGet { scanManager.getScanTree().model.root as TreeNode }) {
+            override fun nodeChanged(changed: TreeNode?) {
+                redrawn.add(changed)
+                super.nodeChanged(changed)
+            }
+        }
+        runInEdtAndWait { scanManager.getScanTree().model = model }
+
+        // Text typed on the line above moves the finding's text range but not its lines or columns.
+        listener.documentChanged(edit(document) { insertString(document.getLineStartOffset(finding.startLine - 2), "x") })
+        runOnEdtInAnyModality {}
+        assertThat(redrawn).isEmpty()
+
+        listener.documentChanged(edit(document) { insertString(document.getLineStartOffset(finding.startLine - 1), "x") })
+        runOnEdtInAnyModality {}
+        assertThat(redrawn).containsExactly(node)
+    }
+
+    @Test
+    fun `an edit before a finding whose recorded range ends past the document leaves the finding in place`() {
+        val (finding, document) = renderFinding()
+        // The listener does not get the event of this edit, so the finding keeps a range that ends past the document.
+        edit(document) { deleteString(0, document.getLineStartOffset(finding.endLine)) }
+        assertThat(checkNotNull(finding.textRange).endOffset).isGreaterThan(document.textLength)
+        val event = edit(document) { insertString(0, "\n") }
+
+        listener.documentChanged(event)
+
+        assertThat(renderedFinding().startLine).isEqualTo(finding.startLine)
+        assertThat(renderedFinding().endLine).isEqualTo(finding.endLine)
+    }
+
+    private fun renderFinding(
+        singleLine: Boolean = false,
+        change: CodeWhispererCodeScanIssue.() -> CodeWhispererCodeScanIssue = { this },
+    ): Pair<CodeWhispererCodeScanIssue, Document> {
         val file = projectRule.fixture.addFileToProject("reviewed.txt", reviewedText()).virtualFile
         val issue = createCodeScanIssue(project, file)
         // Grouped by severity (the default), the results tree keeps only findings whose severity is a filter name.
-        val finding = issue.copy(severity = IssueSeverity.HIGH.displayName, endLine = if (singleLine) issue.startLine else issue.endLine)
+        val finding = issue.copy(severity = IssueSeverity.HIGH.displayName, endLine = if (singleLine) issue.startLine else issue.endLine).change()
         runBlocking { scanManager.testRenderResponseOnUIThread(listOf(finding), listOf(file)) }
         assertThat(renderedFinding().findingId).isEqualTo(finding.findingId)
         return finding to documentOf(file)
@@ -424,6 +605,10 @@ class CodeWhispererCodeScanDocumentListenerTest : CodeWhispererCodeScanTestBase(
         scanManager = CodeWhispererCodeScanManager(project, scope).also { Disposer.register(disposableRule.disposable, it) }
         project.replaceService(CodeWhispererCodeScanManager::class.java, scanManager, disposableRule.disposable)
     }
+
+    // The line breaks that the event removed and added. A replacement's event can leave out text that the old and the new
+    // text share, so the tests check the event they got.
+    private fun lineBreaksRemovedAndAdded(event: DocumentEvent) = event.oldFragment.count { it == '\n' } to event.newFragment.count { it == '\n' }
 
     // Reads the results tree on the EDT. Only the listener call has to run on the thread without read access.
     private fun renderedNodes(): List<DefaultMutableTreeNode> = runInEdtAndGet {
