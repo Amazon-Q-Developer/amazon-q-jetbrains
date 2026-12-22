@@ -365,6 +365,23 @@ class CodeWhispererCodeScanDocumentListenerTest : CodeWhispererCodeScanTestBase(
     }
 
     @Test
+    fun `a highlighted finding that missed an edit above it takes its suggested fix to its highlighted lines at the next edit`() {
+        // The test base declares a SuggestedFix class of its own, so this one is named in full.
+        val fix = software.aws.toolkits.jetbrains.services.codewhisperer.codescan.SuggestedFix(description = "fix", code = "@@ -10,6 +10,6 @@\n-a\n+b")
+        val (finding, document) = renderFinding { copy(suggestedFixes = listOf(fix)) }
+        highlight(finding, document)
+        // The listener does not get the event of this edit, so only the highlighter moves with the finding's code.
+        edit(document) { insertString(0, "\n\n") }
+        // This edit is after the finding, so only updateScanNodes moves the finding, to its highlighter's range.
+        val event = edit(document) { insertString(document.textLength, "\n") }
+
+        listener.documentChanged(event)
+
+        assertThat(renderedFinding().startLine).isEqualTo(finding.startLine + 2)
+        assertThat(renderedFinding().suggestedFixes.single().code).isEqualTo("@@ -12,6 +12,6 @@\n-a\n+b")
+    }
+
+    @Test
     fun `typing inside a highlighted finding marks it invalid at once and disposes its highlighter on the EDT`() {
         val (finding, document) = renderFinding()
         val highlighter = highlight(finding, document)
@@ -565,8 +582,9 @@ class CodeWhispererCodeScanDocumentListenerTest : CodeWhispererCodeScanTestBase(
     }
 
     @Test
-    fun `an edit above a finding without a text range that replaces two line breaks with one moves its lines and code snippet up by one`() {
-        val (finding, document) = renderFinding { copy(endLine = reviewedText().lines().size + 5) }
+    fun `an edit above a finding without a text range that replaces two line breaks with one moves its lines, code snippet and suggested fix up by one`() {
+        val fix = software.aws.toolkits.jetbrains.services.codewhisperer.codescan.SuggestedFix(description = "fix", code = "@@ -10,6 +10,6 @@\n-a\n+b")
+        val (finding, document) = renderFinding { copy(endLine = reviewedText().lines().size + 5, suggestedFixes = listOf(fix)) }
         assertThat(finding.textRange).isNull()
         val event = edit(document) { replaceString(document.getLineStartOffset(0) + 4, document.getLineStartOffset(2) + 3, "X\nY") }
         assertThat(lineBreaksRemovedAndAdded(event)).isEqualTo(2 to 1)
@@ -576,6 +594,7 @@ class CodeWhispererCodeScanDocumentListenerTest : CodeWhispererCodeScanTestBase(
         assertThat(renderedFinding().startLine).isEqualTo(finding.startLine - 1)
         assertThat(renderedFinding().endLine).isEqualTo(finding.endLine - 1)
         assertThat(renderedFinding().codeSnippet.map { it.number }).isEqualTo(finding.codeSnippet.map { it.number - 1 })
+        assertThat(renderedFinding().suggestedFixes.single().code).isEqualTo("@@ -9,6 +9,6 @@\n-a\n+b")
     }
 
     @Test

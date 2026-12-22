@@ -860,11 +860,11 @@ class CodeWhispererCodeScanManager(val project: Project, private val defaultScop
                     issue.copy(
                         startLine = issue.startLine + lineOffset,
                         endLine = issue.endLine + lineOffset,
+                        suggestedFixes = offsetSuggestedFixes(issue.suggestedFixes, lineOffset),
                         codeSnippet = offsetCodeSnippet(issue.codeSnippet, lineOffset)
                     )
                 else -> return@forEach
             }
-            newIssue.suggestedFixes = issue.suggestedFixes.map { fix -> offsetSuggestedFix(fix, newIssue.startLine - issue.startLine) }.toMutableList()
             setFinding(node, newIssue)
             if (!newIssue.isInvalid) updateIssue(newIssue)
             // The node shows the finding's lines and columns.
@@ -878,12 +878,14 @@ class CodeWhispererCodeScanManager(val project: Project, private val defaultScop
         val newStartCol = newRange.startOffset - document.getLineStartOffset(newStartLine)
         val newEndLine = document.getLineNumber(newRange.endOffset)
         val newEndCol = newRange.endOffset - document.getLineStartOffset(newEndLine)
+        val startLineChange = newStartLine + 1 - startLine
         return copy(
             startLine = newStartLine + 1,
             startCol = newStartCol + 1,
             endLine = newEndLine + 1,
             endCol = newEndCol + 1,
-            codeSnippet = offsetCodeSnippet(codeSnippet, newStartLine + 1 - startLine)
+            suggestedFixes = offsetSuggestedFixes(suggestedFixes, startLineChange),
+            codeSnippet = offsetCodeSnippet(codeSnippet, startLineChange)
         )
     }
 
@@ -1293,7 +1295,11 @@ private fun rangeAfterEdit(range: TextRange, editedRange: TextRange, newLength: 
     }
 }
 
-private fun offsetCodeSnippet(codeSnippet: List<CodeLine>, lines: Int): List<CodeLine> = codeSnippet.map { it.copy(number = it.number + lines) }
+private fun offsetCodeSnippet(codeSnippet: List<CodeLine>, lines: Int): List<CodeLine> =
+    if (lines == 0) codeSnippet else codeSnippet.map { it.copy(number = it.number + lines) }
+
+private fun offsetSuggestedFixes(suggestedFixes: List<SuggestedFix>, lines: Int): List<SuggestedFix> =
+    if (lines == 0) suggestedFixes else suggestedFixes.map { fix -> offsetSuggestedFix(fix, lines) }
 
 private fun offsetSuggestedFix(suggestedFix: SuggestedFix, lines: Int): SuggestedFix {
     val updatedCode = suggestedFix.code.replace(
