@@ -627,6 +627,39 @@ class CodeWhispererCodeScanDocumentListenerTest : CodeWhispererCodeScanTestBase(
     }
 
     @Test
+    fun `a replacement from above through the first line of a finding without a text range moves it no higher than the end of the new text`() {
+        val fix = software.aws.toolkits.jetbrains.services.codewhisperer.codescan.SuggestedFix(description = "fix", code = "@@ -10,6 +10,6 @@\n-a\n+b")
+        val (finding, document) = renderFinding { copy(endLine = reviewedText().lines().size + 5, suggestedFixes = listOf(fix)) }
+        assertThat(finding.textRange).isNull()
+        assertThat(finding.startLine to finding.endLine).isEqualTo(10 to 25)
+        // Replaces the text from line 1, column 5 up to line 14, column 4 with two lines, so the new text ends on line 2.
+        val event = edit(document) { replaceString(document.getLineStartOffset(0) + 4, document.getLineStartOffset(13) + 3, "X\nY") }
+        assertThat(lineBreaksRemovedAndAdded(event)).isEqualTo(13 to 1)
+
+        listener.documentChanged(event)
+
+        // The line change is -12, which would put the finding at lines -2 to 13.
+        assertThat(renderedFinding().startLine).isEqualTo(2)
+        assertThat(renderedFinding().endLine).isEqualTo(13)
+        assertThat(renderedFinding().codeSnippet.map { it.number }).isEqualTo(finding.codeSnippet.map { it.number - 8 })
+        assertThat(renderedFinding().suggestedFixes.single().code).isEqualTo("@@ -2,6 +2,6 @@\n-a\n+b")
+    }
+
+    @Test
+    fun `a deletion from above through the first line of a finding without a text range moves it no higher than the line where the deletion starts`() {
+        val (finding, document) = renderFinding { copy(endLine = reviewedText().lines().size + 5) }
+        assertThat(finding.textRange).isNull()
+        val event = edit(document) { deleteString(document.getLineStartOffset(0) + 4, document.getLineStartOffset(13) + 3) }
+        assertThat(lineBreaksRemovedAndAdded(event)).isEqualTo(13 to 0)
+
+        listener.documentChanged(event)
+
+        // The line change is -13, which would put the finding at lines -3 to 12.
+        assertThat(renderedFinding().startLine).isEqualTo(1)
+        assertThat(renderedFinding().endLine).isEqualTo(12)
+    }
+
+    @Test
     fun `an edit that changes only a finding's columns redraws its node once on the EDT`() {
         val (finding, document) = renderFinding()
         val node = renderedNode()

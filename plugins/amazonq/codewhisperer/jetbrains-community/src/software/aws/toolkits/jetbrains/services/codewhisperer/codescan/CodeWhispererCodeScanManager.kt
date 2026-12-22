@@ -839,7 +839,8 @@ class CodeWhispererCodeScanManager(val project: Project, private val defaultScop
     /**
      * Moves the findings of [file], whose edited document is [document], with an edit that replaced [editedTextRange], in
      * offsets before the edit, with [newLength] characters. A finding without a text range moves by [lineOffset] lines
-     * when the edit starts on an earlier line, or on its first line at or before its start column. A node in
+     * when the edit starts on an earlier line, or on its first line at or before its start column, but its start line
+     * stays at or below the line where the new text ends, and its end line at or below its start line. A node in
      * [findingsBeforeInvalidation] moves from the text range of the finding that it held before it was marked invalid.
      */
     private fun updateScanNodesForOffSet(
@@ -852,6 +853,8 @@ class CodeWhispererCodeScanManager(val project: Project, private val defaultScop
     ) {
         val editStartLine = document.getLineNumber(editedTextRange.startOffset)
         val editStartColumn = editedTextRange.startOffset - document.getLineStartOffset(editStartLine)
+        // 1-based, as a finding's lines are.
+        val newTextEndLine = document.getLineNumber(editedTextRange.startOffset + newLength) + 1
         val movedNodes = mutableListOf<DefaultMutableTreeNode>()
         scanNodesOf(file).forEach { node ->
             val issue = node.userObject as CodeWhispererCodeScanIssue
@@ -863,13 +866,16 @@ class CodeWhispererCodeScanManager(val project: Project, private val defaultScop
                     issue.copyRange(newRange)
                 }
                 // Document lines and columns are 0-based, and a finding's are 1-based.
-                editStartLine < issue.startLine - 1 || (editStartLine == issue.startLine - 1 && editStartColumn <= issue.startCol - 1) ->
+                editStartLine < issue.startLine - 1 || (editStartLine == issue.startLine - 1 && editStartColumn <= issue.startCol - 1) -> {
+                    val newStartLine = maxOf(issue.startLine + lineOffset, newTextEndLine)
+                    val startLineChange = newStartLine - issue.startLine
                     issue.copy(
-                        startLine = issue.startLine + lineOffset,
-                        endLine = issue.endLine + lineOffset,
-                        suggestedFixes = offsetSuggestedFixes(issue.suggestedFixes, lineOffset),
-                        codeSnippet = offsetCodeSnippet(issue.codeSnippet, lineOffset)
+                        startLine = newStartLine,
+                        endLine = maxOf(issue.endLine + lineOffset, newStartLine),
+                        suggestedFixes = offsetSuggestedFixes(issue.suggestedFixes, startLineChange),
+                        codeSnippet = offsetCodeSnippet(issue.codeSnippet, startLineChange)
                     )
+                }
                 else -> return@forEach
             }
             setFinding(node, newIssue)
