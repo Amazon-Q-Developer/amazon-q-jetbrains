@@ -7,6 +7,10 @@ import com.github.tomakehurst.wiremock.core.WireMockConfiguration
 import com.github.tomakehurst.wiremock.junit.WireMockRule
 import com.intellij.analysis.problemsView.toolWindow.ProblemsView
 import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.application.ModalityState
+import com.intellij.openapi.editor.Document
+import com.intellij.openapi.editor.ex.RangeHighlighterEx
+import com.intellij.openapi.editor.impl.DocumentMarkupModel
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.openapi.wm.RegisterToolWindowTask
@@ -14,6 +18,7 @@ import com.intellij.openapi.wm.ToolWindowManager
 import com.intellij.testFramework.ApplicationRule
 import com.intellij.testFramework.DisposableRule
 import com.intellij.testFramework.replaceService
+import com.intellij.testFramework.runInEdtAndGet
 import com.intellij.util.io.systemIndependentPath
 import org.assertj.core.api.Assertions.assertThat
 import org.junit.Before
@@ -51,6 +56,8 @@ import software.aws.toolkits.jetbrains.services.codewhisperer.util.CodeWhisperer
 import software.aws.toolkits.jetbrains.services.codewhisperer.util.CodeWhispererZipUploadManager
 import software.aws.toolkits.telemetry.CodewhispererLanguage
 import java.nio.file.Path
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlin.test.assertNotNull
 
 open class CodeWhispererCodeScanTestBase(projectRule: CodeInsightTestFixtureRule) {
@@ -448,6 +455,43 @@ open class CodeWhispererCodeScanTestBase(projectRule: CodeInsightTestFixtureRule
             scanJobId = "scanJobId"
         )
 
+    // REVIEWED_TEXT_LINE_COUNT lines with no line break after the last one. A finding whose end line is past the last
+    // line has no text range.
+    protected fun reviewedText() = (1..REVIEWED_TEXT_LINE_COUNT).joinToString("\n") { "val value$it = performOperation($it)" }
+
+    // Runs [action] on the test thread while a task holds the EDT for at most EDT_HOLD_SECONDS. If [action] returns in
+    // that time, nothing it sends to the EDT runs before it returns. An [action] that waits on the EDT returns after
+    // the hold ends, so an assertion that nothing has run on the EDT yet fails instead of the test hanging.
+    protected fun whileEdtIsHeld(action: () -> Unit) {
+        val edtHeld = CountDownLatch(1)
+        val releaseEdt = CountDownLatch(1)
+        ApplicationManager.getApplication().invokeLater({
+            edtHeld.countDown()
+            releaseEdt.await(EDT_HOLD_SECONDS, TimeUnit.SECONDS)
+        }, ModalityState.any())
+        try {
+            assertThat(edtHeld.await(EDT_HOLD_SECONDS, TimeUnit.SECONDS)).isTrue()
+            action()
+        } finally {
+            releaseEdt.countDown()
+        }
+    }
+
+    // Runs [action] on the EDT in any modality and waits for it. When it is called off the EDT, every task sent before
+    // this call through Application.invokeLater without an expiry condition (as runInEdt sends them) has run by then,
+    // except one that an open modal dialog holds back because it was sent without ModalityState.any().
+    protected fun runOnEdtInAnyModality(action: () -> Unit) = ApplicationManager.getApplication().invokeAndWait({ action() }, ModalityState.any())
+
+    // Gives [finding] a range highlighter in [document]. In the IDE, a finding shown in an editor has one, and it moves
+    // with the text it marks.
+    protected fun highlight(finding: CodeWhispererCodeScanIssue, document: Document): RangeHighlighterEx {
+        val highlighter = runInEdtAndGet {
+            checkNotNull(finding.addRangeHighlighter(DocumentMarkupModel.forDocument(document, project, true)))
+        }
+        finding.rangeHighlighter = highlighter
+        return highlighter
+    }
+
 // You might need these data classes depending on your implementation
     data class Description(val message: String)
     data class Recommendation(val text: String)
@@ -455,6 +499,8 @@ open class CodeWhispererCodeScanTestBase(projectRule: CodeInsightTestFixtureRule
     data class CodeLine(val lineNumber: Int, val content: String)
 
     companion object {
+        private const val EDT_HOLD_SECONDS = 10L
+        private const val REVIEWED_TEXT_LINE_COUNT = 20
         const val UPLOAD_ID = "uploadId"
         const val JOB_ID = "jobId"
         const val KMS_KEY_ARN = "kmsKeyArn"

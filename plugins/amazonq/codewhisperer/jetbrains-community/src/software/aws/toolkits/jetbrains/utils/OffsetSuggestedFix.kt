@@ -7,7 +7,8 @@ import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.Suggested
 
 fun offsetSuggestedFix(suggestedFix: SuggestedFix, lines: Int): SuggestedFix {
     val updatedCode = suggestedFix.code.replace(
-        Regex("""(@@ -)(\d+)(,\d+ \+)(\d+)(,\d+ @@)""")
+        // A unified diff leaves out the line count of a one-line range, as in "@@ -10 +10 @@".
+        Regex("""(@@ -)(\d+)((?:,\d+)? \+)(\d+)((?:,\d+)? @@)""")
     ) { result ->
         val prefix = result.groupValues[1]
         val startLine = result.groupValues[2].toInt() + lines
