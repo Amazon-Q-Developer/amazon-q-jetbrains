@@ -532,7 +532,9 @@ class CodeWhispererCodeScanManager(val project: Project, private val defaultScop
         }
 
     /**
-     * Removes the finding with [findingId] in [issue]'s file from the results tree and erases its range highlighter.
+     * For each scan node of [issue]'s file whose finding has [findingId]: removes the node's range highlighter through
+     * [removeHighlightersOnEdt], takes the node out of the results tree and drops [issue] from the scan results. Then,
+     * whether or not a node matched, refreshes the results view and its tab title.
      */
     @RequiresEdt
     fun removeIssueByFindingId(issue: CodeWhispererCodeScanIssue, findingId: String) {
@@ -867,7 +869,6 @@ class CodeWhispererCodeScanManager(val project: Project, private val defaultScop
         synchronized(fileNodeLookup) {
             fileNodeLookup.clear()
         }
-        // Take every node out of the lookup in one step, then erase their range highlighters outside the lock.
         val scanNodes = synchronized(scanNodesLookup) {
             scanNodesLookup.values.flatten().also { scanNodesLookup.clear() }
         }

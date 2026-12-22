@@ -201,7 +201,6 @@ class CodeWhispererCodeScanManagerResultsViewTest : CodeWhispererCodeScanTestBas
 
         runInEdtAndWait {
             val previous = RepaintManager.currentManager(tree)
-            // Records the components that ask to be repainted.
             RepaintManager.setCurrentManager(object : RepaintManager() {
                 override fun addDirtyRegion(c: JComponent?, x: Int, y: Int, w: Int, h: Int) {
                     c?.let { repaintRequests.add(it) }
@@ -302,6 +301,44 @@ class CodeWhispererCodeScanManagerResultsViewTest : CodeWhispererCodeScanTestBas
         assertThat(checkNotNull(kept.rangeHighlighter).isValid).isTrue()
     }
 
+    @Test
+    fun `removing a finding by its ID on the EDT skips its highlighter when the highlighter is no longer valid`() {
+        val manager = newScanManager()
+        val (_, findings) = renderHighlightedFindings(manager)
+        val (removed, kept) = findings
+        runInEdtAndWait { checkNotNull(removed.rangeHighlighter).dispose() }
+
+        assertThatCode { runInEdtAndWait { manager.removeIssueByFindingId(removed, removed.findingId) } }.doesNotThrowAnyException()
+
+        assertThat(scanNodes(manager).map { (it.userObject as CodeWhispererCodeScanIssue).findingId }).containsExactly(kept.findingId)
+    }
+
+    @Test
+    fun `invalidating findings while a modal dialog is open removes their highlighters and redraws their nodes`() {
+        val manager = newScanManager()
+        val (_, findings) = renderHighlightedFindings(manager)
+        val nodes = scanNodes(manager)
+        val highlighters = findings.map { checkNotNull(it.rangeHighlighter) }
+        val redrawn = CopyOnWriteArrayList<TreeNode?>()
+        val model = object : DefaultTreeModel(runInEdtAndGet { manager.getScanTree().model.root as TreeNode }) {
+            override fun nodeChanged(changed: TreeNode?) {
+                redrawn.add(changed)
+                super.nodeChanged(changed)
+            }
+        }
+        runOnEdtInAnyModality { manager.getScanTree().model = model }
+        val dialog = Any()
+        runOnEdtInAnyModality { LaterInvocator.enterModal(dialog) }
+        try {
+            manager.invalidateScanNodes(nodes)
+            runOnEdtInAnyModality {}
+            assertThat(highlighters).noneMatch { it.isValid }
+            assertThat(redrawn).containsExactlyInAnyOrderElementsOf(nodes)
+        } finally {
+            runOnEdtInAnyModality { LaterInvocator.leaveModal(dialog) }
+        }
+    }
+
     private fun failScan(manager: CodeWhispererCodeScanManager) {
         manager.handleException(EmptyCoroutineContext, IllegalStateException("scan failed"), CodeWhispererConstants.CodeAnalysisScope.FILE)
     }
@@ -373,7 +410,6 @@ class CodeWhispererCodeScanManagerResultsViewTest : CodeWhispererCodeScanTestBas
         return document to findings
     }
 
-    // Reads, on the EDT, the nodes of the results tree that hold findings.
     private fun scanNodes(manager: CodeWhispererCodeScanManager): List<DefaultMutableTreeNode> = runInEdtAndGet {
         (manager.getScanTree().model.root as DefaultMutableTreeNode).depthFirstEnumeration().toList()
             .map { it as DefaultMutableTreeNode }

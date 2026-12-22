@@ -276,14 +276,7 @@ class CodeWhispererCodeScanDocumentListenerTest : CodeWhispererCodeScanTestBase(
         runBlocking { scanManager.testRenderResponseOnUIThread(findings, listOf(file)) }
         val nodes = renderedNodes()
         assertThat(nodes).hasSize(2)
-        val redrawnOnEdt = CopyOnWriteArrayList<Pair<TreeNode?, Boolean>>()
-        val model = object : DefaultTreeModel(runInEdtAndGet { scanManager.getScanTree().model.root as TreeNode }) {
-            override fun nodeChanged(changed: TreeNode?) {
-                redrawnOnEdt.add(changed to ApplicationManager.getApplication().isDispatchThread)
-                super.nodeChanged(changed)
-            }
-        }
-        runInEdtAndWait { scanManager.getScanTree().model = model }
+        val redrawnOnEdt = recordRedraws()
         project.replaceService(CodeWhispererCodeScanManager::class.java, scanManagerSpy, disposableRule.disposable)
         val event = edit(documentOf(file)) { insertString(0, "\n\n") }
 
@@ -292,6 +285,20 @@ class CodeWhispererCodeScanDocumentListenerTest : CodeWhispererCodeScanTestBase(
         runOnEdtInAnyModality {}
         assertThat(redrawnOnEdt).containsExactlyInAnyOrderElementsOf(nodes.map { it to true })
         verify(scanManagerSpy, never()).getScanTree()
+    }
+
+    @Test
+    fun `typing a character above a finding without a highlighter redraws no node and leaves the finding's lines unchanged`() {
+        val (finding, document) = renderFinding()
+        val redrawnOnEdt = recordRedraws()
+        val event = edit(document) { insertString(0, "x") }
+
+        listener.documentChanged(event)
+
+        runOnEdtInAnyModality {}
+        assertThat(redrawnOnEdt).isEmpty()
+        assertThat(renderedFinding().startLine).isEqualTo(finding.startLine)
+        assertThat(renderedFinding().endLine).isEqualTo(finding.endLine)
     }
 
     @Test
@@ -430,6 +437,19 @@ class CodeWhispererCodeScanDocumentListenerTest : CodeWhispererCodeScanTestBase(
 
     // Selecting a grouping, even the current one, rebuilds the results tree from the scan results.
     private fun rebuildResultsTree() = runInEdtAndWait { scanManager.setGroupingStrategySelected(IssueGroupingStrategy.SEVERITY) }
+
+    // Gives the results tree a model that records each redrawn node and whether the redraw ran on the EDT.
+    private fun recordRedraws(): List<Pair<TreeNode?, Boolean>> {
+        val redrawn = CopyOnWriteArrayList<Pair<TreeNode?, Boolean>>()
+        val model = object : DefaultTreeModel(runInEdtAndGet { scanManager.getScanTree().model.root as TreeNode }) {
+            override fun nodeChanged(changed: TreeNode?) {
+                redrawn.add(changed to ApplicationManager.getApplication().isDispatchThread)
+                super.nodeChanged(changed)
+            }
+        }
+        runInEdtAndWait { scanManager.getScanTree().model = model }
+        return redrawn
+    }
 
     private fun renderedFinding(): CodeWhispererCodeScanIssue = renderedNode().userObject as CodeWhispererCodeScanIssue
 

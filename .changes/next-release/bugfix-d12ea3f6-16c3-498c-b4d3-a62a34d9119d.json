@@ -1,4 +1,4 @@
 {
   "type" : "bugfix",
-  "description" : "Amazon Q: fixed code review findings that moved to the wrong line when a line was added just after them, and findings from chat that showed their old lines after the results were filtered or regrouped"
+  "description" : "Amazon Q: fixed code review findings that moved to the wrong line when a line was added just after them, and findings from chat that went back to their old lines after the results were filtered or regrouped"
 }
