@@ -42,7 +42,10 @@ import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.utils.Iss
 import software.aws.toolkits.jetbrains.services.codewhisperer.credentials.CodeWhispererLoginType
 import software.aws.toolkits.jetbrains.services.codewhisperer.explorer.CodeWhispererExplorerActionManager
 import software.aws.toolkits.jetbrains.services.codewhisperer.util.CodeWhispererConstants
+import java.util.concurrent.CopyOnWriteArrayList
 import javax.swing.tree.DefaultMutableTreeNode
+import javax.swing.tree.DefaultTreeModel
+import javax.swing.tree.TreeNode
 
 /**
  * The listener receives changes to every document in the IDE, and some documents (for example the terminal's
@@ -148,6 +151,32 @@ class CodeWhispererCodeScanDocumentListenerTest : CodeWhispererCodeScanTestBase(
     }
 
     @Test
+    fun `a line break typed at the end of a single-line finding's line leaves the finding in place and valid`() {
+        val (finding, document) = renderFinding(singleLine = true)
+        val endOfFindingLine = document.getLineEndOffset(finding.startLine - 1)
+        val event = edit(document) { insertString(endOfFindingLine, "\n") }
+
+        listener.documentChanged(event)
+
+        assertThat(renderedFinding().startLine).isEqualTo(finding.startLine)
+        assertThat(renderedFinding().endLine).isEqualTo(finding.endLine)
+        assertThat(renderedFinding().isInvalid).isFalse()
+    }
+
+    @Test
+    fun `a line break inserted on a finding's first line before its start column moves the finding down by one line`() {
+        val (finding, document) = renderFinding()
+        assertThat(finding.startCol).isGreaterThan(1)
+        val beforeStartColumn = document.getLineStartOffset(finding.startLine - 1) + finding.startCol - 2
+        val event = edit(document) { insertString(beforeStartColumn, "\n") }
+
+        listener.documentChanged(event)
+
+        assertThat(renderedFinding().startLine).isEqualTo(finding.startLine + 1)
+        assertThat(renderedFinding().endLine).isEqualTo(finding.endLine + 1)
+    }
+
+    @Test
     fun `deleting a line break above a finding moves the finding up`() {
         val (finding, document) = renderFinding()
         val firstLineBreak = document.getLineEndOffset(0)
@@ -157,6 +186,32 @@ class CodeWhispererCodeScanDocumentListenerTest : CodeWhispererCodeScanTestBase(
 
         assertThat(renderedFinding().startLine).isEqualTo(finding.startLine - 1)
         assertThat(renderedFinding().endLine).isEqualTo(finding.endLine - 1)
+    }
+
+    @Test
+    fun `deleting the line directly above a finding moves the finding up by one line and leaves it valid`() {
+        val (finding, document) = renderFinding()
+        val lineAboveStart = document.getLineStartOffset(finding.startLine - 2)
+        val firstLineStart = document.getLineStartOffset(finding.startLine - 1)
+        val event = edit(document) { deleteString(lineAboveStart, firstLineStart) }
+
+        listener.documentChanged(event)
+
+        assertThat(renderedFinding().startLine).isEqualTo(finding.startLine - 1)
+        assertThat(renderedFinding().endLine).isEqualTo(finding.endLine - 1)
+        assertThat(renderedFinding().isInvalid).isFalse()
+    }
+
+    @Test
+    fun `a deletion that starts above a finding and ends inside it marks the finding invalid`() {
+        val (finding, document) = renderFinding()
+        val lineAboveStart = document.getLineStartOffset(finding.startLine - 2)
+        val insideFinding = checkNotNull(finding.textRange).startOffset + 1
+        val event = edit(document) { deleteString(lineAboveStart, insideFinding) }
+
+        listener.documentChanged(event)
+
+        assertThat(renderedFinding().isInvalid).isTrue()
     }
 
     @Test
@@ -173,6 +228,39 @@ class CodeWhispererCodeScanDocumentListenerTest : CodeWhispererCodeScanTestBase(
         assertThat(renderedNode()).isNotSameAs(movedNode)
         assertThat(renderedFinding().startLine).isEqualTo(finding.startLine + 2)
         assertThat(renderedFinding().endLine).isEqualTo(finding.endLine + 2)
+    }
+
+    @Test
+    fun `inserting lines above a finding without a highlighter moves its text range with its code`() {
+        val (finding, document) = renderFinding()
+        val event = edit(document) { insertString(0, "\n\n") }
+
+        listener.documentChanged(event)
+
+        assertThat(renderedFinding().textRange).isEqualTo(checkNotNull(finding.textRange).shiftRight(2))
+        assertThat(renderedFinding().codeText).isEqualTo(finding.codeText)
+    }
+
+    @Test
+    fun `inserting lines above a finding without a highlighter redraws its node on the EDT without calling getScanTree`() {
+        val (_, document) = renderFinding()
+        val node = renderedNode()
+        val redrawnOnEdt = CopyOnWriteArrayList<Pair<TreeNode?, Boolean>>()
+        val model = object : DefaultTreeModel(runInEdtAndGet { scanManager.getScanTree().model.root as TreeNode }) {
+            override fun nodeChanged(changed: TreeNode?) {
+                redrawnOnEdt.add(changed to ApplicationManager.getApplication().isDispatchThread)
+                super.nodeChanged(changed)
+            }
+        }
+        runInEdtAndWait { scanManager.getScanTree().model = model }
+        project.replaceService(CodeWhispererCodeScanManager::class.java, scanManagerSpy, disposableRule.disposable)
+        val event = edit(document) { insertString(0, "\n\n") }
+
+        listener.documentChanged(event)
+
+        runOnEdtInAnyModality {}
+        assertThat(redrawnOnEdt).containsExactly(node to true)
+        verify(scanManagerSpy, never()).getScanTree()
     }
 
     @Test

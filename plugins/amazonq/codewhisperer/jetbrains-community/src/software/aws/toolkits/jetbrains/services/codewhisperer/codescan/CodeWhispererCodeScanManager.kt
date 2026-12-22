@@ -810,18 +810,24 @@ class CodeWhispererCodeScanManager(val project: Project, private val defaultScop
      */
     internal fun updateScanNodesForOffSet(document: Document, lineOffset: Int, editedTextRange: TextRange) {
         val file = FileDocumentManager.getInstance().getFile(document) ?: return
+        val editStartLine = document.getLineNumber(editedTextRange.startOffset)
+        val editStartColumn = editedTextRange.startOffset - document.getLineStartOffset(editStartLine)
+        val movedNodes = mutableListOf<DefaultMutableTreeNode>()
         scanNodesOf(file).forEach { node ->
             val issue = node.userObject as CodeWhispererCodeScanIssue
-            // Document lines are 0-based, and a finding's lines are 1-based.
-            if (document.getLineNumber(editedTextRange.startOffset) <= issue.startLine - 1) {
-                val newIssue = issue.copy()
-                newIssue.startLine = issue.startLine + lineOffset
-                newIssue.endLine = issue.endLine + lineOffset
-                newIssue.suggestedFixes = issue.suggestedFixes.map { fix -> offsetSuggestedFix(fix, lineOffset) }.toMutableList()
+            // Document lines and columns are 0-based, and a finding's are 1-based.
+            if (editStartLine < issue.startLine - 1 || (editStartLine == issue.startLine - 1 && editStartColumn <= issue.startCol - 1)) {
+                val newIssue = issue.copy(
+                    startLine = issue.startLine + lineOffset,
+                    endLine = issue.endLine + lineOffset,
+                    suggestedFixes = issue.suggestedFixes.map { fix -> offsetSuggestedFix(fix, lineOffset) }.toMutableList()
+                )
                 setFinding(node, newIssue)
                 updateIssue(newIssue)
+                if (lineOffset != 0) movedNodes.add(node)
             }
         }
+        redrawNodes(movedNodes)
     }
 
     private fun CodeWhispererCodeScanIssue.copyRange(newRange: TextRange): CodeWhispererCodeScanIssue {

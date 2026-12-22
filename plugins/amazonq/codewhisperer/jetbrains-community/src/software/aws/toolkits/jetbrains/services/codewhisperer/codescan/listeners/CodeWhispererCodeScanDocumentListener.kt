@@ -48,8 +48,9 @@ internal class CodeWhispererCodeScanDocumentListener(val project: Project) : Doc
         }
 
         val editedTextRange = TextRange(event.offset, event.offset + event.oldLength)
-        scanManager.updateScanNodesForOffSet(event.document, lineOffset, editedTextRange)
+        // The overlap check compares the findings' positions before the edit, so it runs before findings move.
         scanManager.invalidateFindingsOverlapping(file, editedTextRange)
+        scanManager.updateScanNodesForOffSet(event.document, lineOffset, editedTextRange)
         scanManager.updateScanNodes(file)
     }
 }
