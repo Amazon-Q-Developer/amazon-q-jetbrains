@@ -117,9 +117,14 @@ class CodeWhispererCodeScanManager(val project: Project, private val defaultScop
     private val codeScanResultsPanelLazy = lazy { CodeWhispererCodeScanResultsView(project) }
     private val codeScanResultsPanel by codeScanResultsPanelLazy
 
+    // The document listener's thread, coroutines and the EDT read and replace these two lists, so every access holds this
+    // lock. Under the lock, the code only reads and replaces the lists.
+    private val scanIssuesLock = Any()
     private var autoScanIssues = emptyList<CodeWhispererCodeScanIssue>()
     private var ondemandScanIssues = emptyList<CodeWhispererCodeScanIssue>()
-    private fun getCombinedScanIssues() = getUniqueIssues(autoScanIssues + ondemandScanIssues)
+
+    // getUniqueIssues takes a read action, so it runs on a copy taken under the lock.
+    private fun getCombinedScanIssues() = getUniqueIssues(synchronized(scanIssuesLock) { autoScanIssues + ondemandScanIssues })
     private val severityNodeLookup = mapOf(
         IssueSeverity.CRITICAL.displayName to DefaultMutableTreeNode(IssueSeverity.CRITICAL.displayName),
         IssueSeverity.HIGH.displayName to DefaultMutableTreeNode(IssueSeverity.HIGH.displayName),
@@ -164,8 +169,10 @@ class CodeWhispererCodeScanManager(val project: Project, private val defaultScop
         ignoredIssueTitles.add(issue.title)
         CodeWhispererSettings.getInstance().setIgnoredCodeReviewIssues(ignoredIssueTitles.joinToString(separator = ";"))
         // update the in memory copy and UI
-        ondemandScanIssues = ondemandScanIssues.filter { it.title != issue.title }
-        autoScanIssues = autoScanIssues.filter { it.title != issue.title }
+        synchronized(scanIssuesLock) {
+            ondemandScanIssues = ondemandScanIssues.filter { it.title != issue.title }
+            autoScanIssues = autoScanIssues.filter { it.title != issue.title }
+        }
         updateCodeScanIssuesTree()
     }
 
@@ -240,8 +247,10 @@ class CodeWhispererCodeScanManager(val project: Project, private val defaultScop
         } catch (e: Exception) {
             LOG.warn { "Failed to insert ignore comment ${e.stackTraceToString()}" }
         }
-        ondemandScanIssues = ondemandScanIssues.filter { it.findingId != issue.findingId }
-        autoScanIssues = autoScanIssues.filter { it.findingId != issue.findingId }
+        synchronized(scanIssuesLock) {
+            ondemandScanIssues = ondemandScanIssues.filter { it.findingId != issue.findingId }
+            autoScanIssues = autoScanIssues.filter { it.findingId != issue.findingId }
+        }
         removeIssueByFindingId(issue, issue.findingId)
     }
 
@@ -405,14 +414,16 @@ class CodeWhispererCodeScanManager(val project: Project, private val defaultScop
                     codeScanResponseContext = codeScanResponse.responseContext
                     when (codeScanResponse) {
                         is CodeScanResponse.Success -> {
-                            if (initiatedByChat) {
-                                ondemandScanIssues = if (scope == CodeWhispererConstants.CodeAnalysisScope.PROJECT) {
-                                    codeScanResponse.issues
+                            synchronized(scanIssuesLock) {
+                                if (initiatedByChat) {
+                                    ondemandScanIssues = if (scope == CodeWhispererConstants.CodeAnalysisScope.PROJECT) {
+                                        codeScanResponse.issues
+                                    } else {
+                                        ondemandScanIssues + codeScanResponse.issues
+                                    }
                                 } else {
-                                    ondemandScanIssues + codeScanResponse.issues
+                                    autoScanIssues = codeScanResponse.issues
                                 }
-                            } else {
-                                autoScanIssues = codeScanResponse.issues
                             }
                             coroutineContext.ensureActive()
                             renderResponseOnUIThread(
@@ -501,29 +512,35 @@ class CodeWhispererCodeScanManager(val project: Project, private val defaultScop
     }
 
     fun updateIssue(updatedIssue: CodeWhispererCodeScanIssue) {
-        autoScanIssues.find { it.findingId == updatedIssue.findingId }?.let { oldIssue ->
-            val updatedList = autoScanIssues.toMutableList()
-            val index = autoScanIssues.indexOf(oldIssue)
-            updatedList[index] = updatedIssue
-            autoScanIssues = updatedList
-            return
-        }
-        ondemandScanIssues.find { it.findingId == updatedIssue.findingId }?.let { oldIssue ->
-            val updatedList = ondemandScanIssues.toMutableList()
-            val index = ondemandScanIssues.indexOf(oldIssue)
-            updatedList[index] = updatedIssue
-            ondemandScanIssues = updatedList
+        synchronized(scanIssuesLock) {
+            autoScanIssues.find { it.findingId == updatedIssue.findingId }?.let { oldIssue ->
+                val updatedList = autoScanIssues.toMutableList()
+                val index = autoScanIssues.indexOf(oldIssue)
+                updatedList[index] = updatedIssue
+                autoScanIssues = updatedList
+                return
+            }
+            ondemandScanIssues.find { it.findingId == updatedIssue.findingId }?.let { oldIssue ->
+                val updatedList = ondemandScanIssues.toMutableList()
+                val index = ondemandScanIssues.indexOf(oldIssue)
+                updatedList[index] = updatedIssue
+                ondemandScanIssues = updatedList
+            }
         }
     }
 
     fun removeIssue(issue: CodeWhispererCodeScanIssue) {
-        autoScanIssues = autoScanIssues.filter { it.findingId != issue.findingId }
-        ondemandScanIssues = ondemandScanIssues.filter { it.findingId != issue.findingId }
+        synchronized(scanIssuesLock) {
+            autoScanIssues = autoScanIssues.filter { it.findingId != issue.findingId }
+            ondemandScanIssues = ondemandScanIssues.filter { it.findingId != issue.findingId }
+        }
     }
 
     fun addOnDemandIssues(issues: List<CodeWhispererCodeScanIssue>, scannedFiles: List<VirtualFile>, scope: CodeWhispererConstants.CodeAnalysisScope) =
         defaultScope.launch {
-            ondemandScanIssues = ondemandScanIssues + issues
+            synchronized(scanIssuesLock) {
+                ondemandScanIssues = ondemandScanIssues + issues
+            }
             renderResponseOnUIThread(
                 getCombinedScanIssues(),
                 scannedFiles,
