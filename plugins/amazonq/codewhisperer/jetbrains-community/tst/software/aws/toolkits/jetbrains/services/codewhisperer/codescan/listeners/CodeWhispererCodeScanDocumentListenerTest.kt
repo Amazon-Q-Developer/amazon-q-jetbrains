@@ -177,6 +177,18 @@ class CodeWhispererCodeScanDocumentListenerTest : CodeWhispererCodeScanTestBase(
     }
 
     @Test
+    fun `a line break inserted at a finding's start offset marks the finding invalid and moves its lines down by one`() {
+        val (finding, document) = renderFinding()
+        val event = edit(document) { insertString(checkNotNull(finding.textRange).startOffset, "\n") }
+
+        listener.documentChanged(event)
+
+        assertThat(renderedFinding().isInvalid).isTrue()
+        assertThat(renderedFinding().startLine).isEqualTo(finding.startLine + 1)
+        assertThat(renderedFinding().endLine).isEqualTo(finding.endLine + 1)
+    }
+
+    @Test
     fun `deleting a line break above a finding moves the finding up`() {
         val (finding, document) = renderFinding()
         val firstLineBreak = document.getLineEndOffset(0)

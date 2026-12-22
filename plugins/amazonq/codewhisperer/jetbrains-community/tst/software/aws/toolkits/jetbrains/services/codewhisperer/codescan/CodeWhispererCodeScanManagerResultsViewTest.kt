@@ -277,7 +277,7 @@ class CodeWhispererCodeScanManagerResultsViewTest : CodeWhispererCodeScanTestBas
         val (removed, kept) = findings
         val removedHighlighter = checkNotNull(removed.rangeHighlighter)
 
-        // The Ignore button, and the Fix button of the editor's hover popup when auto scan is on, call this on the EDT.
+        // Callers run on the EDT: the Ignore button and, when auto scan is on, the hover popup's button that applies a suggested fix.
         runInEdtAndWait {
             manager.removeIssueByFindingId(removed, removed.findingId)
             assertThat(removedHighlighter.isValid).isFalse()

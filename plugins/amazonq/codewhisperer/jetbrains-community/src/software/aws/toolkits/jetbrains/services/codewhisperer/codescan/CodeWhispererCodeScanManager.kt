@@ -727,9 +727,9 @@ class CodeWhispererCodeScanManager(val project: Project, private val defaultScop
     }
 
     /**
-     * Returns true if the scan node lookup holds nodes for [file]. removeIssueByFindingId (used by Ignore, and by the Fix
-     * button of the editor's hover popup when auto scan is on) takes a node out of the results tree but leaves it in
-     * this lookup until the lookup is rebuilt, or until reset() clears it when the results tab is removed.
+     * Returns true if the scan node lookup holds nodes for [file]. removeIssueByFindingId (used by Ignore and, when auto
+     * scan is on, by the hover popup's button that applies a suggested fix) takes a node out of the results tree but
+     * leaves it in this lookup until the lookup is rebuilt, or until reset() clears it when the results tab is removed.
      */
     internal fun hasScanNodes(file: VirtualFile): Boolean = synchronized(scanNodesLookup) { !scanNodesLookup[file].isNullOrEmpty() }
 
