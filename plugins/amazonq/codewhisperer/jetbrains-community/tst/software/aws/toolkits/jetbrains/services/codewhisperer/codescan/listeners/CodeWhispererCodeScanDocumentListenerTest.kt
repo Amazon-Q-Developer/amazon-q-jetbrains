@@ -688,6 +688,21 @@ class CodeWhispererCodeScanDocumentListenerTest : CodeWhispererCodeScanTestBase(
         assertThat(renderedFinding().endLine).isEqualTo(finding.endLine)
     }
 
+    @Test
+    fun `inserting a line above a finding that ends at the end of the document moves the finding with its code`() {
+        val lines = reviewedText().lines()
+        val (finding, document) = renderFinding { copy(startLine = lines.size, endLine = lines.size, endCol = lines.last().length + 1) }
+        // The text has no line break after its last line, so this finding ends at the end of the document.
+        assertThat(checkNotNull(finding.textRange).endOffset).isEqualTo(document.textLength)
+        val event = edit(document) { insertString(0, "\n") }
+
+        listener.documentChanged(event)
+
+        assertThat(renderedFinding().startLine).isEqualTo(lines.size + 1)
+        assertThat(renderedFinding().textRange?.endOffset).isEqualTo(document.textLength)
+        assertThat(renderedFinding().codeText).isEqualTo(finding.codeText)
+    }
+
     private fun renderFinding(
         singleLine: Boolean = false,
         change: CodeWhispererCodeScanIssue.() -> CodeWhispererCodeScanIssue = { this },
