@@ -316,6 +316,19 @@ class CodeWhispererCodeScanDocumentListenerTest : CodeWhispererCodeScanTestBase(
     }
 
     @Test
+    fun `a line break typed inside a finding marks the finding invalid and keeps its lines`() {
+        val (finding, document) = renderFinding()
+        val insideFinding = checkNotNull(finding.textRange).startOffset + 1
+        val event = edit(document) { insertString(insideFinding, "\n") }
+
+        listener.documentChanged(event)
+
+        assertThat(renderedFinding().isInvalid).isTrue()
+        assertThat(renderedFinding().startLine).isEqualTo(finding.startLine)
+        assertThat(renderedFinding().endLine).isEqualTo(finding.endLine)
+    }
+
+    @Test
     fun `typing inside a finding marks it invalid without calling getScanTree`() {
         val (finding, document) = renderFinding()
         project.replaceService(CodeWhispererCodeScanManager::class.java, scanManagerSpy, disposableRule.disposable)
