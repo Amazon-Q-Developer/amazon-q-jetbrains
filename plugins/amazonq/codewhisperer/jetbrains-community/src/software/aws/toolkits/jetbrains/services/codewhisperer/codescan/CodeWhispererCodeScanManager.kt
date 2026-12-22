@@ -823,7 +823,7 @@ class CodeWhispererCodeScanManager(val project: Project, private val defaultScop
                     suggestedFixes = issue.suggestedFixes.map { fix -> offsetSuggestedFix(fix, lineOffset) }.toMutableList()
                 )
                 setFinding(node, newIssue)
-                updateIssue(newIssue)
+                if (!newIssue.isInvalid) updateIssue(newIssue)
                 if (lineOffset != 0) movedNodes.add(node)
             }
         }

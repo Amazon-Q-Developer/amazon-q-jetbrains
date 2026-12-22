@@ -20,6 +20,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import org.assertj.core.api.Assertions.assertThat
+import org.assertj.core.api.Assertions.assertThatCode
 import org.junit.Test
 import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.mock
@@ -172,6 +173,20 @@ class CodeWhispererCodeScanManagerResultsViewTest : CodeWhispererCodeScanTestBas
 
         // On the EDT the redraw runs inside this call, so an exception from the redraw reaches the test.
         runInEdtAndWait { manager.invalidateScanNodes(listOf(node)) }
+
+        assertThat((node.userObject as CodeWhispererCodeScanIssue).isInvalid).isTrue()
+    }
+
+    @Test
+    fun `invalidating a finding on the EDT skips its highlighter when the highlighter is no longer valid`() {
+        val manager = newScanManager()
+        renderHighlightedFindings(manager)
+        val node = scanNodes(manager).first()
+        val highlighter = checkNotNull((node.userObject as CodeWhispererCodeScanIssue).rangeHighlighter)
+        runInEdtAndWait { highlighter.dispose() }
+
+        // On the EDT the highlighter removal runs inside this call, so an exception from it reaches the test.
+        assertThatCode { runInEdtAndWait { manager.invalidateScanNodes(listOf(node)) } }.doesNotThrowAnyException()
 
         assertThat((node.userObject as CodeWhispererCodeScanIssue).isInvalid).isTrue()
     }

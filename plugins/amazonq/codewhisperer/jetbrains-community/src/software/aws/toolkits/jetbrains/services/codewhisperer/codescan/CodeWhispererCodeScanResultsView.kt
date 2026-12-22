@@ -149,6 +149,7 @@ internal class CodeWhispererCodeScanResultsView(private val project: Project) : 
     }
 
     private var scannedFiles: List<VirtualFile> = listOf()
+    private var treeModelWarningLogged = false
 
     init {
         add(BorderLayout.WEST, toolbar.component)
@@ -158,14 +159,18 @@ internal class CodeWhispererCodeScanResultsView(private val project: Project) : 
     fun getCodeScanTree() = codeScanTree
 
     /**
-     * Redraws [nodes] if the tree's model is a DefaultTreeModel. With another model, logs a warning and repaints the tree.
+     * Redraws [nodes] if the tree's model is a DefaultTreeModel. With another model, repaints the tree, and logs a
+     * warning on the first such call only.
      */
     @RequiresEdt
     fun redrawTreeNodes(nodes: List<DefaultMutableTreeNode>) {
         val model = codeScanTree.model as? DefaultTreeModel
         if (model == null) {
-            LOG.warn {
-                "Repainting the code review results tree: its model ${codeScanTree.model?.javaClass?.name} is not a DefaultTreeModel (${nodes.size} nodes)"
+            if (!treeModelWarningLogged) {
+                treeModelWarningLogged = true
+                LOG.warn {
+                    "Repainting the code review results tree: its model ${codeScanTree.model?.javaClass?.name} is not a DefaultTreeModel (${nodes.size} nodes)"
+                }
             }
             codeScanTree.repaint()
             return

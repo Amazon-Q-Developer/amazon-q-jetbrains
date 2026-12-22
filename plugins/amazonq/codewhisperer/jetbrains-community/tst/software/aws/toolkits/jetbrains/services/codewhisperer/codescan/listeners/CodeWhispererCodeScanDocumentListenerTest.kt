@@ -183,6 +183,7 @@ class CodeWhispererCodeScanDocumentListenerTest : CodeWhispererCodeScanTestBase(
 
         listener.documentChanged(event)
 
+        // An empty edited range at a finding's start offset counts as an overlap (TextRange.overlaps), so the finding is invalid.
         assertThat(renderedFinding().isInvalid).isTrue()
         assertThat(renderedFinding().startLine).isEqualTo(finding.startLine + 1)
         assertThat(renderedFinding().endLine).isEqualTo(finding.endLine + 1)
@@ -235,8 +236,7 @@ class CodeWhispererCodeScanDocumentListenerTest : CodeWhispererCodeScanTestBase(
         listener.documentChanged(event)
 
         val movedNode = renderedNode()
-        // A grouping change rebuilds the results tree from the scan results.
-        runInEdtAndWait { scanManager.setGroupingStrategySelected(IssueGroupingStrategy.SEVERITY) }
+        rebuildResultsTree()
         assertThat(renderedNode()).isNotSameAs(movedNode)
         assertThat(renderedFinding().startLine).isEqualTo(finding.startLine + 2)
         assertThat(renderedFinding().endLine).isEqualTo(finding.endLine + 2)
@@ -254,9 +254,28 @@ class CodeWhispererCodeScanDocumentListenerTest : CodeWhispererCodeScanTestBase(
     }
 
     @Test
-    fun `inserting lines above a finding without a highlighter redraws its node on the EDT without calling getScanTree`() {
-        val (_, document) = renderFinding()
-        val node = renderedNode()
+    fun `a deletion from above into a finding without a highlighter keeps the finding out of the rebuilt results tree`() {
+        useNewScanManager()
+        val (finding, document) = addFindingToScanResults()
+        val lineAboveStart = document.getLineStartOffset(finding.startLine - 2)
+        val insideFinding = checkNotNull(finding.textRange).startOffset + 1
+        val event = edit(document) { deleteString(lineAboveStart, insideFinding) }
+
+        listener.documentChanged(event)
+
+        assertThat(renderedFinding().isInvalid).isTrue()
+        rebuildResultsTree()
+        assertThat(renderedNodes()).isEmpty()
+    }
+
+    @Test
+    fun `inserting lines above findings without a highlighter redraws their nodes on the EDT without calling getScanTree`() {
+        val file = projectRule.fixture.addFileToProject("reviewed.txt", reviewedText()).virtualFile
+        val first = createCodeScanIssue(project, file).copy(severity = IssueSeverity.HIGH.displayName)
+        val findings = listOf(first, first.copy(findingId = "${first.findingId}-2", startLine = 17, endLine = 18))
+        runBlocking { scanManager.testRenderResponseOnUIThread(findings, listOf(file)) }
+        val nodes = renderedNodes()
+        assertThat(nodes).hasSize(2)
         val redrawnOnEdt = CopyOnWriteArrayList<Pair<TreeNode?, Boolean>>()
         val model = object : DefaultTreeModel(runInEdtAndGet { scanManager.getScanTree().model.root as TreeNode }) {
             override fun nodeChanged(changed: TreeNode?) {
@@ -266,12 +285,12 @@ class CodeWhispererCodeScanDocumentListenerTest : CodeWhispererCodeScanTestBase(
         }
         runInEdtAndWait { scanManager.getScanTree().model = model }
         project.replaceService(CodeWhispererCodeScanManager::class.java, scanManagerSpy, disposableRule.disposable)
-        val event = edit(document) { insertString(0, "\n\n") }
+        val event = edit(documentOf(file)) { insertString(0, "\n\n") }
 
         listener.documentChanged(event)
 
         runOnEdtInAnyModality {}
-        assertThat(redrawnOnEdt).containsExactly(node to true)
+        assertThat(redrawnOnEdt).containsExactlyInAnyOrderElementsOf(nodes.map { it to true })
         verify(scanManagerSpy, never()).getScanTree()
     }
 
@@ -311,6 +330,23 @@ class CodeWhispererCodeScanDocumentListenerTest : CodeWhispererCodeScanTestBase(
 
         assertThat(renderedFinding().textRange).isEqualTo(TextRange(highlighter.startOffset, highlighter.endOffset))
         assertThat(renderedFinding().startLine).isEqualTo(finding.startLine + 2)
+        verify(scanManagerSpy, never()).getScanTree()
+    }
+
+    @Test
+    fun `a line break before a highlighted finding's start column moves the finding to its highlighted range`() {
+        val (finding, document) = renderFinding()
+        assertThat(finding.startCol).isGreaterThan(1)
+        val highlighter = highlight(finding, document)
+        project.replaceService(CodeWhispererCodeScanManager::class.java, scanManagerSpy, disposableRule.disposable)
+        val beforeStartColumn = document.getLineStartOffset(finding.startLine - 1) + finding.startCol - 2
+        val event = edit(document) { insertString(beforeStartColumn, "\n") }
+
+        listener.documentChanged(event)
+
+        val highlightedStartLine = document.getLineNumber(highlighter.startOffset)
+        assertThat(renderedFinding().startLine).isEqualTo(finding.startLine + 1)
+        assertThat(renderedFinding().startCol).isEqualTo(highlighter.startOffset - document.getLineStartOffset(highlightedStartLine) + 1)
         verify(scanManagerSpy, never()).getScanTree()
     }
 
@@ -383,12 +419,17 @@ class CodeWhispererCodeScanDocumentListenerTest : CodeWhispererCodeScanTestBase(
     }
 
     // Reads the results tree on the EDT. Only the listener call has to run on the thread without read access.
-    private fun renderedNode(): DefaultMutableTreeNode = runInEdtAndGet {
+    private fun renderedNodes(): List<DefaultMutableTreeNode> = runInEdtAndGet {
         val root = scanManager.getScanTree().model.root as DefaultMutableTreeNode
         root.depthFirstEnumeration().toList()
             .map { it as DefaultMutableTreeNode }
-            .single { it.userObject is CodeWhispererCodeScanIssue }
+            .filter { it.userObject is CodeWhispererCodeScanIssue }
     }
+
+    private fun renderedNode(): DefaultMutableTreeNode = renderedNodes().single()
+
+    // Selecting a grouping, even the current one, rebuilds the results tree from the scan results.
+    private fun rebuildResultsTree() = runInEdtAndWait { scanManager.setGroupingStrategySelected(IssueGroupingStrategy.SEVERITY) }
 
     private fun renderedFinding(): CodeWhispererCodeScanIssue = renderedNode().userObject as CodeWhispererCodeScanIssue
 
