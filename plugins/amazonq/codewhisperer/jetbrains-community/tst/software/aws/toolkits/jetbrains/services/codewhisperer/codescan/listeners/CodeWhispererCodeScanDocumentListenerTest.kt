@@ -34,6 +34,7 @@ import org.mockito.kotlin.never
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import software.amazon.q.jetbrains.utils.rules.CodeInsightTestFixtureRule
+import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.CodeLine
 import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.CodeWhispererCodeScanIssue
 import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.CodeWhispererCodeScanManager
 import software.aws.toolkits.jetbrains.services.codewhisperer.codescan.CodeWhispererCodeScanTestBase
@@ -514,7 +515,41 @@ class CodeWhispererCodeScanDocumentListenerTest : CodeWhispererCodeScanTestBase(
     }
 
     @Test
-    fun `an edit above a finding without a text range that replaces two line breaks with one moves its lines up by one`() {
+    fun `inserting lines above a scan finding without a highlighter keeps it in the rebuilt results tree at its new lines`() {
+        useNewScanManager()
+        val (finding, document) = addFindingToScanResults { copy(codeSnippet = reviewedSnippet(startLine..endLine)) }
+        val event = edit(document) { insertString(0, "\n\n") }
+
+        listener.documentChanged(event)
+
+        val movedNode = renderedNode()
+        rebuildResultsTree()
+        assertThat(renderedNode()).isNotSameAs(movedNode)
+        assertThat(renderedFinding().startLine).isEqualTo(finding.startLine + 2)
+        assertThat(renderedFinding().endLine).isEqualTo(finding.endLine + 2)
+    }
+
+    @Test
+    fun `a scan finding moved to its highlighted range stays in the rebuilt results tree at its new lines`() {
+        useNewScanManager()
+        val (finding, document) = addFindingToScanResults { copy(codeSnippet = reviewedSnippet(startLine..endLine)) }
+        highlight(finding, document)
+        // The listener does not get the event of this edit, so only the highlighter moves with the finding's code.
+        edit(document) { insertString(0, "\n\n") }
+        val event = edit(document) { insertString(document.textLength, "\n") }
+
+        listener.documentChanged(event)
+
+        val movedNode = renderedNode()
+        assertThat(renderedFinding().startLine).isEqualTo(finding.startLine + 2)
+        rebuildResultsTree()
+        assertThat(renderedNode()).isNotSameAs(movedNode)
+        assertThat(renderedFinding().startLine).isEqualTo(finding.startLine + 2)
+        assertThat(renderedFinding().endLine).isEqualTo(finding.endLine + 2)
+    }
+
+    @Test
+    fun `an edit above a finding without a text range that replaces two line breaks with one moves its lines and code snippet up by one`() {
         val (finding, document) = renderFinding { copy(endLine = reviewedText().lines().size + 5) }
         assertThat(finding.textRange).isNull()
         val event = edit(document) { replaceString(document.getLineStartOffset(0) + 4, document.getLineStartOffset(2) + 3, "X\nY") }
@@ -524,6 +559,7 @@ class CodeWhispererCodeScanDocumentListenerTest : CodeWhispererCodeScanTestBase(
 
         assertThat(renderedFinding().startLine).isEqualTo(finding.startLine - 1)
         assertThat(renderedFinding().endLine).isEqualTo(finding.endLine - 1)
+        assertThat(renderedFinding().codeSnippet.map { it.number }).isEqualTo(finding.codeSnippet.map { it.number - 1 })
     }
 
     @Test
@@ -589,14 +625,20 @@ class CodeWhispererCodeScanDocumentListenerTest : CodeWhispererCodeScanTestBase(
         return finding to documentOf(file)
     }
 
-    // Adds a finding with no code snippet to the scan results, as chat does, and renders the results tree from them.
-    private fun addFindingToScanResults(): Pair<CodeWhispererCodeScanIssue, Document> {
+    // Adds a finding to the scan results and renders the results tree from them. By default the finding has no code
+    // snippet, as a finding that chat adds.
+    private fun addFindingToScanResults(
+        change: CodeWhispererCodeScanIssue.() -> CodeWhispererCodeScanIssue = { this },
+    ): Pair<CodeWhispererCodeScanIssue, Document> {
         val file = projectRule.fixture.addFileToProject("reviewed.txt", reviewedText()).virtualFile
-        val finding = createCodeScanIssue(project, file).copy(severity = IssueSeverity.HIGH.displayName, codeSnippet = emptyList())
+        val finding = createCodeScanIssue(project, file).copy(severity = IssueSeverity.HIGH.displayName, codeSnippet = emptyList()).change()
         runBlocking { scanManager.addOnDemandIssues(listOf(finding), listOf(file), CodeWhispererConstants.CodeAnalysisScope.AGENTIC).join() }
         assertThat(renderedFinding().findingId).isEqualTo(finding.findingId)
         return finding to documentOf(file)
     }
+
+    // A code snippet with [lines] of the reviewed text, as a scan finding has.
+    private fun reviewedSnippet(lines: IntRange) = lines.map { line -> CodeLine(number = line, content = reviewedText().lines()[line - 1]) }
 
     // Makes a new manager the project's scan manager for this test, so that its scan results start empty.
     private fun useNewScanManager() {

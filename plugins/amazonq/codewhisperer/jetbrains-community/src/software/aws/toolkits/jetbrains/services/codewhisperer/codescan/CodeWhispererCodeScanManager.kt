@@ -840,7 +840,11 @@ class CodeWhispererCodeScanManager(val project: Project, private val defaultScop
                 }
                 // Document lines and columns are 0-based, and a finding's are 1-based.
                 editStartLine < issue.startLine - 1 || (editStartLine == issue.startLine - 1 && editStartColumn <= issue.startCol - 1) ->
-                    issue.copy(startLine = issue.startLine + lineOffset, endLine = issue.endLine + lineOffset)
+                    issue.copy(
+                        startLine = issue.startLine + lineOffset,
+                        endLine = issue.endLine + lineOffset,
+                        codeSnippet = offsetCodeSnippet(issue.codeSnippet, lineOffset)
+                    )
                 else -> return@forEach
             }
             newIssue.suggestedFixes = issue.suggestedFixes.map { fix -> offsetSuggestedFix(fix, newIssue.startLine - issue.startLine) }.toMutableList()
@@ -861,7 +865,8 @@ class CodeWhispererCodeScanManager(val project: Project, private val defaultScop
             startLine = newStartLine + 1,
             startCol = newStartCol + 1,
             endLine = newEndLine + 1,
-            endCol = newEndCol + 1
+            endCol = newEndCol + 1,
+            codeSnippet = offsetCodeSnippet(codeSnippet, newStartLine + 1 - startLine)
         )
     }
 
@@ -1270,6 +1275,8 @@ private fun rangeAfterEdit(range: TextRange, editedRange: TextRange, newLength: 
         else -> null
     }
 }
+
+private fun offsetCodeSnippet(codeSnippet: List<CodeLine>, lines: Int): List<CodeLine> = codeSnippet.map { it.copy(number = it.number + lines) }
 
 private fun offsetSuggestedFix(suggestedFix: SuggestedFix, lines: Int): SuggestedFix {
     val updatedCode = suggestedFix.code.replace(
