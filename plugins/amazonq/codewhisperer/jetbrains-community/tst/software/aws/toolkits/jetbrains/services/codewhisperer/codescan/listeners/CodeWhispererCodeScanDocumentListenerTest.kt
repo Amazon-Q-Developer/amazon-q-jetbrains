@@ -483,8 +483,24 @@ class CodeWhispererCodeScanDocumentListenerTest : CodeWhispererCodeScanTestBase(
 
         assertThat(renderedFinding().isInvalid).isTrue()
         assertThat(renderedFinding().startLine).isEqualTo(2)
-        // The rest of line 12 is now on line 2, so the end of the finding's code, on line 15, is now on line 5.
+        // After the deletion, the rest of line 12 is on line 2, so the end of the finding's code, on line 15, is on line 5.
         assertThat(renderedFinding().endLine).isEqualTo(5)
+    }
+
+    @Test
+    fun `a replacement from above a finding into it marks the finding invalid and starts it after the new text`() {
+        val (finding, document) = renderFinding()
+        assertThat(finding.startLine).isEqualTo(10)
+        // Replaces the text from the start of line 2 to two characters into line 12 with two lines.
+        val event = edit(document) { replaceString(document.getLineStartOffset(1), document.getLineStartOffset(11) + 2, "X\nY") }
+        assertThat(lineBreaksRemovedAndAdded(event)).isEqualTo(10 to 1)
+
+        listener.documentChanged(event)
+
+        assertThat(renderedFinding().isInvalid).isTrue()
+        // After the replacement, the rest of line 12 follows "Y" on line 3.
+        assertThat(renderedFinding().startLine).isEqualTo(3)
+        assertThat(renderedFinding().startCol).isEqualTo(2)
     }
 
     @Test
