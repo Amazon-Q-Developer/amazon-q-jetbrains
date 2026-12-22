@@ -455,7 +455,8 @@ open class CodeWhispererCodeScanTestBase(projectRule: CodeInsightTestFixtureRule
             scanJobId = "scanJobId"
         )
 
-    // The findings in the tests that use this text end at line 18 or earlier.
+    // REVIEWED_TEXT_LINE_COUNT lines with no line break after the last one. A finding whose end line is past the last
+    // line has no text range.
     protected fun reviewedText() = (1..REVIEWED_TEXT_LINE_COUNT).joinToString("\n") { "val value$it = performOperation($it)" }
 
     // Runs [action] on the test thread while a task holds the EDT for at most EDT_HOLD_SECONDS. If [action] returns in
