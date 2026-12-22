@@ -582,6 +582,23 @@ class CodeWhispererCodeScanDocumentListenerTest : CodeWhispererCodeScanTestBase(
     }
 
     @Test
+    fun `an edit above a finding without a highlighter that replaces two line breaks with one keeps its new lines and code text in the rebuilt results tree`() {
+        useNewScanManager()
+        val (finding, document) = addFindingToScanResults()
+        val event = edit(document) { replaceString(document.getLineStartOffset(0) + 4, document.getLineStartOffset(2) + 3, "X\nY") }
+        assertThat(lineBreaksRemovedAndAdded(event)).isEqualTo(2 to 1)
+
+        listener.documentChanged(event)
+
+        val movedNode = renderedNode()
+        rebuildResultsTree()
+        assertThat(renderedNode()).isNotSameAs(movedNode)
+        assertThat(renderedFinding().startLine).isEqualTo(finding.startLine - 1)
+        assertThat(renderedFinding().endLine).isEqualTo(finding.endLine - 1)
+        assertThat(renderedFinding().codeText).isEqualTo(finding.codeText)
+    }
+
+    @Test
     fun `an edit above a finding without a text range that replaces two line breaks with one moves its lines, code snippet and suggested fix up by one`() {
         val fix = software.aws.toolkits.jetbrains.services.codewhisperer.codescan.SuggestedFix(description = "fix", code = "@@ -10,6 +10,6 @@\n-a\n+b")
         val (finding, document) = renderFinding { copy(endLine = reviewedText().lines().size + 5, suggestedFixes = listOf(fix)) }
