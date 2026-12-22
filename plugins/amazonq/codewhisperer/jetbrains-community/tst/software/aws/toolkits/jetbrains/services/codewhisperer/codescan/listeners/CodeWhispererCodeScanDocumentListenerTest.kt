@@ -660,6 +660,23 @@ class CodeWhispererCodeScanDocumentListenerTest : CodeWhispererCodeScanTestBase(
     }
 
     @Test
+    fun `a deletion from above past the last line of a finding without a text range leaves its end line at its new start line`() {
+        // An end column past the end of the text gives the finding no text range.
+        val (finding, document) = renderFinding { copy(startLine = 18, endLine = 19, endCol = 100) }
+        assertThat(finding.textRange).isNull()
+        // Deletes from the start of line 2 up to line 20, column 4.
+        val event = edit(document) { deleteString(document.getLineStartOffset(1), document.getLineStartOffset(19) + 3) }
+        assertThat(lineBreaksRemovedAndAdded(event)).isEqualTo(18 to 0)
+
+        listener.documentChanged(event)
+
+        // The line change is -18. The start line stops at line 2, where the deletion starts, and the end line (19 - 18 = 1)
+        // at the start line.
+        assertThat(renderedFinding().startLine).isEqualTo(2)
+        assertThat(renderedFinding().endLine).isEqualTo(2)
+    }
+
+    @Test
     fun `an edit that changes only a finding's columns redraws its node once on the EDT`() {
         val (finding, document) = renderFinding()
         val node = renderedNode()
