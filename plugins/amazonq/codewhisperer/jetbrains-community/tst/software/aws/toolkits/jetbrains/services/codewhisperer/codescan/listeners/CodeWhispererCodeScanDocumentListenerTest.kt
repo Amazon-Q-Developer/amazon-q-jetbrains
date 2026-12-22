@@ -89,8 +89,7 @@ class CodeWhispererCodeScanDocumentListenerTest : CodeWhispererCodeScanTestBase(
 
         // getScanTree() builds the results view if it does not exist yet, so the listener must not call it.
         verify(scanManagerSpy, never()).getScanTree()
-        verify(scanManagerSpy, never()).updateScanNodesForOffSet(any(), any(), any(), any(), any())
-        verify(scanManagerSpy, never()).invalidateFindingsOverlapping(any(), any())
+        verify(scanManagerSpy, never()).updateScanNodesForEdit(any())
         verify(scanManagerSpy, never()).updateScanNodes(any())
     }
 

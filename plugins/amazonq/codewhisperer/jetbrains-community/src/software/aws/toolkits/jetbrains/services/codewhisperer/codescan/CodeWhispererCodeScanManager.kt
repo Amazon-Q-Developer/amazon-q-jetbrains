@@ -24,6 +24,7 @@ import com.intellij.openapi.command.WriteCommandAction
 import com.intellij.openapi.components.service
 import com.intellij.openapi.editor.Document
 import com.intellij.openapi.editor.EditorFactory
+import com.intellij.openapi.editor.event.DocumentEvent
 import com.intellij.openapi.editor.ex.RangeHighlighterEx
 import com.intellij.openapi.editor.impl.DocumentMarkupModel
 import com.intellij.openapi.editor.markup.HighlighterLayer
@@ -775,14 +776,21 @@ class CodeWhispererCodeScanManager(val project: Project, private val defaultScop
     }
 
     /**
-     * Passes the scan nodes of [file] whose finding is valid and overlaps [range] to [invalidateScanNodes], and returns
-     * each of those nodes with the finding that it held before.
+     * Applies [event] to the findings of its document's file in three steps: marks the valid findings that the edited
+     * range overlaps invalid (this check compares positions before the edit, so it runs first), moves findings with the
+     * edit, and calls [updateScanNodes]. Gets the file from the event's document, as a file's document lookup needs read
+     * access.
      */
-    internal fun invalidateFindingsOverlapping(file: VirtualFile, range: TextRange): Map<DefaultMutableTreeNode, CodeWhispererCodeScanIssue> {
-        val nodes = getOverlappingScanNodes(file, range)
-        val findingsBefore = nodes.associateWith { node -> node.userObject as CodeWhispererCodeScanIssue }
-        invalidateScanNodes(nodes)
-        return findingsBefore
+    internal fun updateScanNodesForEdit(event: DocumentEvent) {
+        val file = FileDocumentManager.getInstance().getFile(event.document) ?: return
+        val editedTextRange = TextRange(event.offset, event.offset + event.oldLength)
+        val lineOffset = event.newFragment.count { it == '\n' } - event.oldFragment.count { it == '\n' }
+        val overlappingNodes = getOverlappingScanNodes(file, editedTextRange)
+        // The move starts from these findings, because an invalid copy computes its text range on the edited text.
+        val findingsBeforeInvalidation = overlappingNodes.associateWith { node -> node.userObject as CodeWhispererCodeScanIssue }
+        invalidateScanNodes(overlappingNodes)
+        updateScanNodesForOffSet(event.document, file, lineOffset, editedTextRange, event.newLength, findingsBeforeInvalidation)
+        updateScanNodes(file)
     }
 
     // The results tree's cell renderer reads a node's finding under the same lock.
@@ -829,20 +837,19 @@ class CodeWhispererCodeScanManager(val project: Project, private val defaultScop
     }
 
     /**
-     * Moves the findings of [document]'s file with an edit that replaced [editedTextRange], in offsets before the edit,
-     * with [newLength] characters. A finding without a text range moves by [lineOffset] lines when the edit starts on an
-     * earlier line, or on its first line at or before its start column. A node in [findingsBeforeInvalidation] moves from
-     * the text range of the finding that it held before it was marked invalid for this edit: the invalid copy computed
-     * its text range on the edited text. Takes the document, as a file's document lookup needs read access.
+     * Moves the findings of [file], whose edited document is [document], with an edit that replaced [editedTextRange], in
+     * offsets before the edit, with [newLength] characters. A finding without a text range moves by [lineOffset] lines
+     * when the edit starts on an earlier line, or on its first line at or before its start column. A node in
+     * [findingsBeforeInvalidation] moves from the text range of the finding that it held before it was marked invalid.
      */
-    internal fun updateScanNodesForOffSet(
+    private fun updateScanNodesForOffSet(
         document: Document,
+        file: VirtualFile,
         lineOffset: Int,
         editedTextRange: TextRange,
         newLength: Int,
         findingsBeforeInvalidation: Map<DefaultMutableTreeNode, CodeWhispererCodeScanIssue>,
     ) {
-        val file = FileDocumentManager.getInstance().getFile(document) ?: return
         val editStartLine = document.getLineNumber(editedTextRange.startOffset)
         val editStartColumn = editedTextRange.startOffset - document.getLineStartOffset(editStartLine)
         val movedNodes = mutableListOf<DefaultMutableTreeNode>()
