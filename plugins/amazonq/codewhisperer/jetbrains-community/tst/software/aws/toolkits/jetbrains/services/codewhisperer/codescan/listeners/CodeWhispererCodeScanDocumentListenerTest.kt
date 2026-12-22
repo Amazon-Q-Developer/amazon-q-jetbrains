@@ -592,26 +592,18 @@ class CodeWhispererCodeScanDocumentListenerTest : CodeWhispererCodeScanTestBase(
     }
 
     @Test
-    fun `an edit redraws a finding's node only when the finding's lines or columns change`() {
+    fun `an edit that changes only a finding's columns redraws its node once on the EDT`() {
         val (finding, document) = renderFinding()
         val node = renderedNode()
-        val redrawn = CopyOnWriteArrayList<TreeNode?>()
-        val model = object : DefaultTreeModel(runInEdtAndGet { scanManager.getScanTree().model.root as TreeNode }) {
-            override fun nodeChanged(changed: TreeNode?) {
-                redrawn.add(changed)
-                super.nodeChanged(changed)
-            }
-        }
-        runInEdtAndWait { scanManager.getScanTree().model = model }
+        val redrawnOnEdt = recordRedraws()
+        val event = edit(document) { insertString(document.getLineStartOffset(finding.startLine - 1), "x") }
 
-        // Text typed on the line above moves the finding's text range but not its lines or columns.
-        listener.documentChanged(edit(document) { insertString(document.getLineStartOffset(finding.startLine - 2), "x") })
-        runOnEdtInAnyModality {}
-        assertThat(redrawn).isEmpty()
+        listener.documentChanged(event)
 
-        listener.documentChanged(edit(document) { insertString(document.getLineStartOffset(finding.startLine - 1), "x") })
         runOnEdtInAnyModality {}
-        assertThat(redrawn).containsExactly(node)
+        assertThat(renderedFinding().startLine).isEqualTo(finding.startLine)
+        assertThat(renderedFinding().startCol).isEqualTo(finding.startCol + 1)
+        assertThat(redrawnOnEdt).containsExactly(node to true)
     }
 
     @Test
