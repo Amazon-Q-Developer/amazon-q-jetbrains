@@ -75,9 +75,6 @@ class ArtifactManagerTest : BasePlatformTestCase() {
         every { manifestFetcher.fetch() }.returns(Manifest())
         every { artifactHelper.getAllLocalLspArtifactsWithinManifestRange(any()) }.returns(localLsp)
 
-        // Assert the returned path is the bundled `flare` folder. Comparing against
-        // PluginManagerCore.getPlugin(...)?.resolve("flare") would be null when the plugin is absent from the test JVM
-        // and could pass as null == null, proving nothing about the bundled fallback.
         val artifact = artifactManager.fetchArtifact(project)
         assertThat(artifact.fileName.toString()).isEqualTo("flare")
 
