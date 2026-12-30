@@ -777,10 +777,10 @@ class CodeWhispererCodeScanManager(val project: Project, private val defaultScop
     }
 
     /**
-     * Applies [event] to the findings of its document's file in three steps: marks the valid findings that the edited
-     * range overlaps invalid (this check compares positions before the edit, so it runs first), moves findings with the
-     * edit, and calls [updateScanNodes]. Gets the file from the event's document, as a file's document lookup needs read
-     * access.
+     * Applies [event] to the findings in the scan nodes of its document's file in three steps: marks the valid findings
+     * that the edited range overlaps invalid (this check compares positions before the edit, so it runs first), moves
+     * findings with the edit, and calls [updateScanNodes]. Gets the file from the event's document, as a file's
+     * document lookup needs read access.
      */
     internal fun updateScanNodesForEdit(event: DocumentEvent) {
         val file = FileDocumentManager.getInstance().getFile(event.document) ?: return
@@ -838,11 +838,12 @@ class CodeWhispererCodeScanManager(val project: Project, private val defaultScop
     }
 
     /**
-     * Moves the findings of [file], whose edited document is [document], with an edit that replaced [editedTextRange], in
-     * offsets before the edit, with [newLength] characters. A finding without a text range moves by [lineOffset] lines
-     * when the edit starts on an earlier line, or on its first line at or before its start column, but its start line
-     * stays at or below the line where the new text ends, and its end line at or below its start line. A node in
-     * [findingsBeforeInvalidation] moves from the text range of the finding that it held before it was marked invalid.
+     * Moves the findings in the scan nodes of [file], whose edited document is [document], with an edit that replaced
+     * [editedTextRange], in offsets before the edit, with [newLength] characters. A finding without a text range moves
+     * by [lineOffset] lines when the edit starts on an earlier line, or on its first line at or before its start
+     * column, but its start line stays at or below the line where the new text ends, and its end line at or below its
+     * start line. A node in [findingsBeforeInvalidation] moves from the text range of the finding that it held before
+     * it was marked invalid.
      */
     private fun updateScanNodesForOffSet(
         document: Document,
