@@ -111,4 +111,48 @@ class OffsetSuggestedFixKtTest {
         val result = offsetSuggestedFix(suggestedFix, -2)
         assertThat(expectedCode).isEqualTo(result.code)
     }
+
+    @Test
+    fun offsetSuggestedFixUpdateLineNumbersWithoutLineCounts() {
+        val suggestedFix = SuggestedFix(
+            code = """
+            @@ -10 +10 @@
+            -    println("Hello")
+            +    println("Hello, Suggested Fix is Here!")
+            """.trimIndent(),
+            description = "Change one line"
+        )
+
+        val expectedCode = """
+            @@ -12 +12 @@
+            -    println("Hello")
+            +    println("Hello, Suggested Fix is Here!")
+        """.trimIndent()
+
+        val result = offsetSuggestedFix(suggestedFix, 2)
+        assertThat(result.code).isEqualTo(expectedCode)
+    }
+
+    @Test
+    fun offsetSuggestedFixUpdateLineNumbersWithOneLineCount() {
+        val suggestedFix = SuggestedFix(
+            code = """
+            @@ -10 +10,2 @@
+            -    println("Hello")
+            +    val greeting = "Hello, Suggested Fix is Here!"
+            +    println(greeting)
+            """.trimIndent(),
+            description = "Replace one line with two"
+        )
+
+        val expectedCode = """
+            @@ -7 +7,2 @@
+            -    println("Hello")
+            +    val greeting = "Hello, Suggested Fix is Here!"
+            +    println(greeting)
+        """.trimIndent()
+
+        val result = offsetSuggestedFix(suggestedFix, -3)
+        assertThat(result.code).isEqualTo(expectedCode)
+    }
 }

@@ -1,0 +1,4 @@
+{
+  "type" : "bugfix",
+  "description" : "Amazon Q: fixed code review findings that showed the wrong lines or columns after an edit that replaced lines or changed the text before them, and findings that disappeared when the results were filtered or regrouped after lines above them were added or removed"
+}

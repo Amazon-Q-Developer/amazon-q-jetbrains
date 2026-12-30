@@ -24,6 +24,7 @@ import com.intellij.openapi.command.WriteCommandAction
 import com.intellij.openapi.components.service
 import com.intellij.openapi.editor.Document
 import com.intellij.openapi.editor.EditorFactory
+import com.intellij.openapi.editor.event.DocumentEvent
 import com.intellij.openapi.editor.ex.RangeHighlighterEx
 import com.intellij.openapi.editor.impl.DocumentMarkupModel
 import com.intellij.openapi.editor.markup.HighlighterLayer
@@ -101,6 +102,7 @@ import software.aws.toolkits.jetbrains.services.codewhisperer.util.CodeWhisperer
 import software.aws.toolkits.jetbrains.services.codewhisperer.util.CodeWhispererUtil.promptReAuth
 import software.aws.toolkits.jetbrains.services.codewhisperer.util.runIfIdcConnectionOrTelemetryEnabled
 import software.aws.toolkits.jetbrains.settings.CodeWhispererSettings
+import software.aws.toolkits.jetbrains.utils.offsetSuggestedFix
 import software.aws.toolkits.resources.message
 import software.aws.toolkits.telemetry.Result
 import java.time.Duration
@@ -117,9 +119,14 @@ class CodeWhispererCodeScanManager(val project: Project, private val defaultScop
     private val codeScanResultsPanelLazy = lazy { CodeWhispererCodeScanResultsView(project) }
     private val codeScanResultsPanel by codeScanResultsPanelLazy
 
+    // The document listener's thread, coroutines and the EDT read and replace these two lists, so every access holds this
+    // lock. Under the lock, the code only reads and replaces the lists.
+    private val scanIssuesLock = Any()
     private var autoScanIssues = emptyList<CodeWhispererCodeScanIssue>()
     private var ondemandScanIssues = emptyList<CodeWhispererCodeScanIssue>()
-    private fun getCombinedScanIssues() = getUniqueIssues(autoScanIssues + ondemandScanIssues)
+
+    // getUniqueIssues takes a read action, so it runs on a copy taken under the lock.
+    private fun getCombinedScanIssues() = getUniqueIssues(synchronized(scanIssuesLock) { autoScanIssues + ondemandScanIssues })
     private val severityNodeLookup = mapOf(
         IssueSeverity.CRITICAL.displayName to DefaultMutableTreeNode(IssueSeverity.CRITICAL.displayName),
         IssueSeverity.HIGH.displayName to DefaultMutableTreeNode(IssueSeverity.HIGH.displayName),
@@ -164,8 +171,10 @@ class CodeWhispererCodeScanManager(val project: Project, private val defaultScop
         ignoredIssueTitles.add(issue.title)
         CodeWhispererSettings.getInstance().setIgnoredCodeReviewIssues(ignoredIssueTitles.joinToString(separator = ";"))
         // update the in memory copy and UI
-        ondemandScanIssues = ondemandScanIssues.filter { it.title != issue.title }
-        autoScanIssues = autoScanIssues.filter { it.title != issue.title }
+        synchronized(scanIssuesLock) {
+            ondemandScanIssues = ondemandScanIssues.filter { it.title != issue.title }
+            autoScanIssues = autoScanIssues.filter { it.title != issue.title }
+        }
         updateCodeScanIssuesTree()
     }
 
@@ -240,8 +249,10 @@ class CodeWhispererCodeScanManager(val project: Project, private val defaultScop
         } catch (e: Exception) {
             LOG.warn { "Failed to insert ignore comment ${e.stackTraceToString()}" }
         }
-        ondemandScanIssues = ondemandScanIssues.filter { it.findingId != issue.findingId }
-        autoScanIssues = autoScanIssues.filter { it.findingId != issue.findingId }
+        synchronized(scanIssuesLock) {
+            ondemandScanIssues = ondemandScanIssues.filter { it.findingId != issue.findingId }
+            autoScanIssues = autoScanIssues.filter { it.findingId != issue.findingId }
+        }
         removeIssueByFindingId(issue, issue.findingId)
     }
 
@@ -405,14 +416,16 @@ class CodeWhispererCodeScanManager(val project: Project, private val defaultScop
                     codeScanResponseContext = codeScanResponse.responseContext
                     when (codeScanResponse) {
                         is CodeScanResponse.Success -> {
-                            if (initiatedByChat) {
-                                ondemandScanIssues = if (scope == CodeWhispererConstants.CodeAnalysisScope.PROJECT) {
-                                    codeScanResponse.issues
+                            synchronized(scanIssuesLock) {
+                                if (initiatedByChat) {
+                                    ondemandScanIssues = if (scope == CodeWhispererConstants.CodeAnalysisScope.PROJECT) {
+                                        codeScanResponse.issues
+                                    } else {
+                                        ondemandScanIssues + codeScanResponse.issues
+                                    }
                                 } else {
-                                    ondemandScanIssues + codeScanResponse.issues
+                                    autoScanIssues = codeScanResponse.issues
                                 }
-                            } else {
-                                autoScanIssues = codeScanResponse.issues
                             }
                             coroutineContext.ensureActive()
                             renderResponseOnUIThread(
@@ -501,29 +514,35 @@ class CodeWhispererCodeScanManager(val project: Project, private val defaultScop
     }
 
     fun updateIssue(updatedIssue: CodeWhispererCodeScanIssue) {
-        autoScanIssues.find { it.findingId == updatedIssue.findingId }?.let { oldIssue ->
-            val updatedList = autoScanIssues.toMutableList()
-            val index = autoScanIssues.indexOf(oldIssue)
-            updatedList[index] = updatedIssue
-            autoScanIssues = updatedList
-            return
-        }
-        ondemandScanIssues.find { it.findingId == updatedIssue.findingId }?.let { oldIssue ->
-            val updatedList = ondemandScanIssues.toMutableList()
-            val index = ondemandScanIssues.indexOf(oldIssue)
-            updatedList[index] = updatedIssue
-            ondemandScanIssues = updatedList
+        synchronized(scanIssuesLock) {
+            autoScanIssues.find { it.findingId == updatedIssue.findingId }?.let { oldIssue ->
+                val updatedList = autoScanIssues.toMutableList()
+                val index = autoScanIssues.indexOf(oldIssue)
+                updatedList[index] = updatedIssue
+                autoScanIssues = updatedList
+                return
+            }
+            ondemandScanIssues.find { it.findingId == updatedIssue.findingId }?.let { oldIssue ->
+                val updatedList = ondemandScanIssues.toMutableList()
+                val index = ondemandScanIssues.indexOf(oldIssue)
+                updatedList[index] = updatedIssue
+                ondemandScanIssues = updatedList
+            }
         }
     }
 
     fun removeIssue(issue: CodeWhispererCodeScanIssue) {
-        autoScanIssues = autoScanIssues.filter { it.findingId != issue.findingId }
-        ondemandScanIssues = ondemandScanIssues.filter { it.findingId != issue.findingId }
+        synchronized(scanIssuesLock) {
+            autoScanIssues = autoScanIssues.filter { it.findingId != issue.findingId }
+            ondemandScanIssues = ondemandScanIssues.filter { it.findingId != issue.findingId }
+        }
     }
 
     fun addOnDemandIssues(issues: List<CodeWhispererCodeScanIssue>, scannedFiles: List<VirtualFile>, scope: CodeWhispererConstants.CodeAnalysisScope) =
         defaultScope.launch {
-            ondemandScanIssues = ondemandScanIssues + issues
+            synchronized(scanIssuesLock) {
+                ondemandScanIssues = ondemandScanIssues + issues
+            }
             renderResponseOnUIThread(
                 getCombinedScanIssues(),
                 scannedFiles,
@@ -758,10 +777,21 @@ class CodeWhispererCodeScanManager(val project: Project, private val defaultScop
     }
 
     /**
-     * Passes the scan nodes of [file] whose finding is valid and overlaps [range] to [invalidateScanNodes].
+     * Applies [event] to the findings in the scan nodes of its document's file in three steps: marks the valid findings
+     * that the edited range overlaps invalid (this check compares positions before the edit, so it runs first), moves
+     * findings with the edit, and calls [updateScanNodes]. Gets the file from the event's document, as a file's
+     * document lookup needs read access.
      */
-    internal fun invalidateFindingsOverlapping(file: VirtualFile, range: TextRange) {
-        invalidateScanNodes(getOverlappingScanNodes(file, range))
+    internal fun updateScanNodesForEdit(event: DocumentEvent) {
+        val file = FileDocumentManager.getInstance().getFile(event.document) ?: return
+        val editedTextRange = TextRange(event.offset, event.offset + event.oldLength)
+        val lineOffset = event.newFragment.count { it == '\n' } - event.oldFragment.count { it == '\n' }
+        val overlappingNodes = getOverlappingScanNodes(file, editedTextRange)
+        // The move starts from these findings, because an invalid copy computes its text range on the edited text.
+        val findingsBeforeInvalidation = overlappingNodes.associateWith { node -> node.userObject as CodeWhispererCodeScanIssue }
+        invalidateScanNodes(overlappingNodes)
+        updateScanNodesForOffSet(event.document, file, lineOffset, editedTextRange, event.newLength, findingsBeforeInvalidation)
+        updateScanNodes(file)
     }
 
     // The results tree's cell renderer reads a node's finding under the same lock.
@@ -808,26 +838,52 @@ class CodeWhispererCodeScanManager(val project: Project, private val defaultScop
     }
 
     /**
-     * Updates the scan nodes of [document]'s file. Takes the document, as a file's document lookup needs read access.
+     * Moves the findings in the scan nodes of [file], whose edited document is [document], with an edit that replaced
+     * [editedTextRange], in offsets before the edit, with [newLength] characters. A finding without a text range moves
+     * by [lineOffset] lines when the edit starts on an earlier line, or on its first line at or before its start
+     * column, but its start line stays at or below the line where the new text ends, and its end line at or below its
+     * start line. A node in [findingsBeforeInvalidation] moves from the text range of the finding that it held before
+     * it was marked invalid.
      */
-    internal fun updateScanNodesForOffSet(document: Document, lineOffset: Int, editedTextRange: TextRange) {
-        val file = FileDocumentManager.getInstance().getFile(document) ?: return
+    private fun updateScanNodesForOffSet(
+        document: Document,
+        file: VirtualFile,
+        lineOffset: Int,
+        editedTextRange: TextRange,
+        newLength: Int,
+        findingsBeforeInvalidation: Map<DefaultMutableTreeNode, CodeWhispererCodeScanIssue>,
+    ) {
         val editStartLine = document.getLineNumber(editedTextRange.startOffset)
         val editStartColumn = editedTextRange.startOffset - document.getLineStartOffset(editStartLine)
+        // 1-based, as a finding's lines are.
+        val newTextEndLine = document.getLineNumber(editedTextRange.startOffset + newLength) + 1
         val movedNodes = mutableListOf<DefaultMutableTreeNode>()
         scanNodesOf(file).forEach { node ->
             val issue = node.userObject as CodeWhispererCodeScanIssue
-            // Document lines and columns are 0-based, and a finding's are 1-based.
-            if (editStartLine < issue.startLine - 1 || (editStartLine == issue.startLine - 1 && editStartColumn <= issue.startCol - 1)) {
-                val newIssue = issue.copy(
-                    startLine = issue.startLine + lineOffset,
-                    endLine = issue.endLine + lineOffset,
-                    suggestedFixes = issue.suggestedFixes.map { fix -> offsetSuggestedFix(fix, lineOffset) }.toMutableList()
-                )
-                setFinding(node, newIssue)
-                if (!newIssue.isInvalid) updateIssue(newIssue)
-                if (lineOffset != 0) movedNodes.add(node)
+            val oldRange = (findingsBeforeInvalidation[node] ?: issue).textRange
+            val newIssue = when {
+                oldRange != null -> {
+                    val newRange = rangeAfterEdit(oldRange, editedTextRange, newLength)
+                    if (newRange == null || newRange.endOffset > document.textLength) return@forEach
+                    issue.copyRange(newRange)
+                }
+                // Document lines and columns are 0-based, and a finding's are 1-based.
+                editStartLine < issue.startLine - 1 || (editStartLine == issue.startLine - 1 && editStartColumn <= issue.startCol - 1) -> {
+                    val newStartLine = maxOf(issue.startLine + lineOffset, newTextEndLine)
+                    val startLineChange = newStartLine - issue.startLine
+                    issue.copy(
+                        startLine = newStartLine,
+                        endLine = maxOf(issue.endLine + lineOffset, newStartLine),
+                        suggestedFixes = offsetSuggestedFixes(issue.suggestedFixes, startLineChange),
+                        codeSnippet = offsetCodeSnippet(issue.codeSnippet, startLineChange)
+                    )
+                }
+                else -> return@forEach
             }
+            setFinding(node, newIssue)
+            if (!newIssue.isInvalid) updateIssue(newIssue)
+            // The node shows the finding's lines and columns.
+            if (newIssue.displayTextRange() != issue.displayTextRange()) movedNodes.add(node)
         }
         redrawNodes(movedNodes)
     }
@@ -837,11 +893,14 @@ class CodeWhispererCodeScanManager(val project: Project, private val defaultScop
         val newStartCol = newRange.startOffset - document.getLineStartOffset(newStartLine)
         val newEndLine = document.getLineNumber(newRange.endOffset)
         val newEndCol = newRange.endOffset - document.getLineStartOffset(newEndLine)
+        val startLineChange = newStartLine + 1 - startLine
         return copy(
             startLine = newStartLine + 1,
             startCol = newStartCol + 1,
             endLine = newEndLine + 1,
-            endCol = newEndCol + 1
+            endCol = newEndCol + 1,
+            suggestedFixes = offsetSuggestedFixes(suggestedFixes, startLineChange),
+            codeSnippet = offsetCodeSnippet(codeSnippet, startLineChange)
         )
     }
 
@@ -1233,17 +1292,26 @@ data class CodeWhispererCodeScanIssue(
     }
 }
 
-private fun offsetSuggestedFix(suggestedFix: SuggestedFix, lines: Int): SuggestedFix {
-    val updatedCode = suggestedFix.code.replace(
-        Regex("""(@@ -)(\d+)(,\d+ \+)(\d+)(,\d+ @@)""")
-    ) { result ->
-        val prefix = result.groupValues[1]
-        val startLine = result.groupValues[2].toInt() + lines
-        val middle = result.groupValues[3]
-        val endLine = result.groupValues[4].toInt() + lines
-        val suffix = result.groupValues[5]
-        "$prefix$startLine$middle$endLine$suffix"
+/**
+ * Returns where [range] is after an edit that replaced [editedRange], in offsets before the edit, with [newLength]
+ * characters. An edit that ends at or before the start of [range] moves it by the change in length. An edit that starts
+ * before the start of [range] and ends after it leaves what remains of [range] directly after the new text. Returns null
+ * for any other edit, which starts at or after the start of [range] and ends after it.
+ */
+private fun rangeAfterEdit(range: TextRange, editedRange: TextRange, newLength: Int): TextRange? {
+    val lengthChange = newLength - editedRange.length
+    return when {
+        editedRange.endOffset <= range.startOffset -> range.shiftRight(lengthChange)
+        editedRange.startOffset < range.startOffset -> {
+            val start = editedRange.startOffset + newLength
+            TextRange(start, maxOf(start, range.endOffset + lengthChange))
+        }
+        else -> null
     }
-
-    return suggestedFix.copy(code = updatedCode)
 }
+
+private fun offsetCodeSnippet(codeSnippet: List<CodeLine>, lines: Int): List<CodeLine> =
+    if (lines == 0) codeSnippet else codeSnippet.map { it.copy(number = it.number + lines) }
+
+private fun offsetSuggestedFixes(suggestedFixes: List<SuggestedFix>, lines: Int): List<SuggestedFix> =
+    if (lines == 0) suggestedFixes else suggestedFixes.map { fix -> offsetSuggestedFix(fix, lines) }
