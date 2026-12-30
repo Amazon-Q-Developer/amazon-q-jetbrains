@@ -21,8 +21,9 @@ class WebviewFunctionCallTest {
 
     /**
      * Decode an argument the way the webview does: the argument is itself a JSON string whose value is the
-     * JSON document the handler then `JSON.parse()`s, so we unwrap it twice. The strict parser throws if the
-     * argument is not exactly one self-contained string literal.
+     * JSON document the handler then `JSON.parse()`s, so we unwrap it twice. The strict parser rejects invalid
+     * JSON and any token after the first value, but it reads an argument that is a bare number or boolean as
+     * text, so [isSelfContainedStringLiteral] is the check that the argument is one string literal.
      */
     private inline fun <reified T> decodeArg(arg: String): T {
         val innerJson: String = strict.readValue(arg)

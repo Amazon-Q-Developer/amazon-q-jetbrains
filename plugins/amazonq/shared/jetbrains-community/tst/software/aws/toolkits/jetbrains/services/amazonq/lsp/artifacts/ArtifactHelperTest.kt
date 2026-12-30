@@ -272,8 +272,9 @@ class ArtifactHelperTest {
     @Test
     fun `getExistingLspArtifacts should return true for the folder that tryDownloadLspArtifacts extracted`() {
         // Two archives extracted into one version folder, with a directory entry and a nested file, like the manifest's
-        // servers.zip and clients.zip. Only the network fetch is stubbed, and recordEndedSpans keeps the telemetry in the
-        // test; ArtifactHelper downloads, checks, moves and extracts the archives itself.
+        // servers.zip and clients.zip. The network fetch and the start URL lookup are stubbed, the project is a relaxed
+        // mock, and recordEndedSpans keeps the telemetry in the test; ArtifactHelper downloads, checks, moves and
+        // extracts the archives itself.
         val serversSource = tempDir.resolve("servers-source.zip")
         ZipOutputStream(Files.newOutputStream(serversSource)).use { zip ->
             zip.putNextEntry(ZipEntry("indexing/"))
